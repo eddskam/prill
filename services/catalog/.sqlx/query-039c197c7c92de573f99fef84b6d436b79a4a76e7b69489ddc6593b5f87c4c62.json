@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO samples (id, dataset_version_id, ordinal, input, expected, metadata)\n               SELECT u.id, $2, u.ordinal, u.input, u.expected, u.metadata\n               FROM UNNEST($1::uuid[], $3::int4[], $4::text[], $5::text[], $6::jsonb[])\n                    AS u(id, ordinal, input, expected, metadata)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid",
+        "Int4Array",
+        "TextArray",
+        "TextArray",
+        "JsonbArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "039c197c7c92de573f99fef84b6d436b79a4a76e7b69489ddc6593b5f87c4c62"
+}

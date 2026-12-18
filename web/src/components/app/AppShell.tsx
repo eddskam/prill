@@ -1,0 +1,103 @@
+import { FlaskConical, LogOut, Monitor, Moon, Sun } from "lucide-react";
+import { useState } from "react";
+import { NavLink, Outlet, useNavigate } from "react-router";
+
+import { useLogout, useMe } from "@/api/queries";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { applyTheme, savedTheme, type Theme } from "@/lib/theme";
+import { cn } from "@/lib/utils";
+
+const nav = [
+  { to: "/runs", label: "Runs" },
+  { to: "/evals", label: "Evals" },
+  { to: "/datasets", label: "Datasets" },
+];
+
+export function AppShell() {
+  const { data: me } = useMe();
+  const logout = useLogout();
+  const navigate = useNavigate();
+  const [theme, setTheme] = useState<Theme>(savedTheme);
+  const links = me?.role === "admin" ? [...nav, { to: "/models", label: "Models" }] : nav;
+
+  return (
+    <div className="min-h-screen">
+      <header className="bg-background/90 sticky top-0 z-40 border-b backdrop-blur">
+        <div className="mx-auto flex h-14 max-w-6xl items-center gap-6 px-4">
+          <NavLink to="/runs" className="flex items-center gap-2 font-semibold">
+            <FlaskConical className="text-primary size-5" />
+            Crucible
+          </NavLink>
+          <nav className="flex items-center gap-1 text-sm" aria-label="Main">
+            {links.map((l) => (
+              <NavLink
+                key={l.to}
+                to={l.to}
+                className={({ isActive }) =>
+                  cn(
+                    "text-muted-foreground hover:text-foreground rounded-md px-3 py-1.5 transition-colors",
+                    isActive && "bg-accent text-foreground font-medium",
+                  )
+                }
+              >
+                {l.label}
+              </NavLink>
+            ))}
+          </nav>
+          <div className="ml-auto">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="sm" className="max-w-56 truncate">
+                  {me?.email}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
+                  Signed in as {me?.role}
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-xs">Theme</DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={theme}
+                  onValueChange={(v) => {
+                    setTheme(v as Theme);
+                    applyTheme(v as Theme);
+                  }}
+                >
+                  <DropdownMenuRadioItem value="system">
+                    <Monitor /> System
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="light">
+                    <Sun /> Light
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="dark">
+                    <Moon /> Dark
+                  </DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => logout.mutate(undefined, { onSettled: () => navigate("/login") })}
+                >
+                  <LogOut /> Sign out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+      </header>
+      <main className="mx-auto max-w-6xl px-4 py-8">
+        <Outlet />
+      </main>
+    </div>
+  );
+}

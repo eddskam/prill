@@ -1,0 +1,257 @@
+# Crucible
+
+A distributed LLM evaluation platform in Rust. Upload a dataset of prompts,
+define an eval (a prompt template plus a scorer), run it against several
+models at once across a pool of workers that respects provider rate limits
+and survives crashes, and compare runs side by side.
+
+> **Status: Days 1–7 of a 2-week build: week 1 is demo-able.** Done: the
+> infrastructure, the Catalog, the BFF REST API, runs end to end (the
+> Orchestrator fans a run out into tasks over Kafka; Workers call a mock LLM
+> provider and score the answers), the Results service (per-model
+> aggregates, per-sample results, live progress over SSE), and the React
+> web app on top of it all. Next: failure handling: leases, retries, a
+> dead-letter queue, cancellation and a chaos test (Days 8–9).
+
+## Architecture
+
+```mermaid
+flowchart TB
+  UI["React web app<br/>Vite · TanStack Query · EventSource"] -->|REST + SSE| BFF["BFF / API gateway<br/>axum · JWT · streaming uploads"]
+  BFF -->|gRPC| CAT["Catalog Svc<br/>users · models · datasets · evals"]
+  BFF -->|gRPC| ORC["Orchestrator<br/>runs · expansion · outbox relay"]
+  BFF -->|gRPC| RES["Results Svc<br/>per-sample results · aggregates"]
+  CAT --- PG[("Postgres: catalog DB")]
+  CAT --- S3[("S3 store: dataset files")]
+  ORC -->|gRPC: snapshot, samples| CAT
+  ORC --- OPG[("Postgres: orchestrator DB")]
+  ORC -->|eval.tasks, eval.runs| K[("Redpanda / Kafka")]
+  K -->|eval.tasks| W["Workers ×N<br/>provider call · scoring"]
+  W -->|eval.results| K
+  K -->|eval.results| ORC
+  K -->|eval.results, eval.runs| RES
+  RES --- RPG[("Postgres: results DB")]
+  RES -->|PUBLISH run progress| R[("Redis")]
+  R -->|one subscription per BFF| BFF
+  W -->|Messages API| M["mock-llm"]
+  W -.->|rate limits, Day 10| R
+```
+
+Solid lines are built; dotted lines are planned.
+
+| Service | Role | Interface | Data |
+|---|---|---|---|
+| `web` | The React app: datasets, eval builder with live prompt preview, run launcher, live progress, results | `:5173` in development; served by the BFF in production | none |
+| `services/bff` | Auth, validation, REST for the UI, streams uploads to the Catalog, serves the built web app | REST `:8000` | none (stateless) |
+| `services/catalog` | Users, provider models, versioned datasets and evals, eval snapshots | gRPC `:51051` | `catalog` database, `crucible-datasets` bucket |
+| `services/orchestrator` | Creates runs, expands them into one task per sample per model, publishes tasks, records results | gRPC `:51052`, Kafka | `orchestrator` database |
+| `services/results` | Records every result, keeps per-model aggregates, publishes live progress snapshots | gRPC `:51053`, Kafka, Redis | `results` database |
+| `services/worker` | Consumes tasks, calls the model (with retries), scores the output, publishes results | Kafka | none (stateless; scale out freely) |
+| `services/mock-llm` | Stand-in model provider speaking the Anthropic Messages API shape; tunable accuracy, latency and error rate | HTTP `:8090` | none |
+| `crates/proto` | gRPC and event contracts shared by all services | | |
+| `crates/evalkit` | Template rendering and scorers, shared by the Catalog (validation) and Workers (scoring) | | |
+| `crates/messaging` | Kafka topics, producer/consumer settings, event envelopes | | |
+| `crates/common` | Telemetry, shutdown, IDs, pagination cursors | | |
+| `crates/testkit` | Test fixtures: Postgres, Redpanda and Redis containers, an in-process Catalog | | |
+
+### How a run flows
+
+1. `POST /runs` → the Orchestrator pins the eval version (and through it
+   the dataset version), checks the models, and saves the run as `pending`.
+2. The **expander** pages through the dataset's samples and writes one
+   task row per sample × model, rendering each prompt once. Its cursor is
+   saved with each page, so a crash resumes where it stopped.
+3. The **relay** publishes task rows to `eval.tasks` (the tasks table is a
+   transactional outbox) and marks them `queued` once Kafka acknowledges.
+4. **Workers** call the model, score the answer and publish to
+   `eval.results`. A task's offset is committed only after its result is
+   published, so a crashed Worker's tasks are redelivered.
+5. The Orchestrator's **results consumer** records each result once (a
+   redelivered duplicate changes nothing) and completes the run when every
+   task is done.
+6. The **Results service** reads the same results in its own consumer
+   group, along with run events (`RunStarted` with each model's price fixed
+   at creation, `RunFinished`) from `eval.runs`. It stores outputs and
+   scores, keeps per-model counters, and publishes a progress snapshot to
+   Redis at most every 250 ms per run.
+7. The **BFF** holds one Redis subscription per run being watched, however
+   many browsers are watching, and streams the snapshots over SSE.
+
+Delivery is at least once end to end, and recording is idempotent, which
+together give exactly-once counts. See [ADR 5](docs/adr/0005-runs-outbox-and-kafka.md)
+[ADR 6](docs/adr/0006-results-and-live-progress.md) covers results and live progress, and
+[ADR 7](docs/adr/0007-web-app.md) the web app.
+
+Design decisions are in [`docs/adr/`](docs/adr/).
+
+## Quick start
+
+Prerequisites: Rust (pinned by `rust-toolchain.toml`), Docker, Node 24
+(pinned by `web/.nvmrc`), `jq` for the smoke test.
+
+```bash
+make setup        # .env, sqlx-cli and cargo-nextest, the web app's npm packages
+make up           # Postgres, Redpanda (+ console on :18080), Redis, SeaweedFS
+make dev          # all six services plus the web app; Ctrl-C stops them all
+```
+
+Open **http://localhost:5173**, create an account, upload
+`examples/datasets/arithmetic.jsonl`, build an eval from it and run it
+against the mock models. To add or price models, sign in as the seeded admin
+(`ADMIN_EMAIL` / `ADMIN_PASSWORD` in `.env`).
+
+Crucible's containers publish uncommon host ports (Postgres 15432, Redis
+16379, Kafka 29092, Redpanda Console 18080, SeaweedFS 8333; gRPC services on
+51051–51053), so it runs alongside other projects using the defaults. If
+something else holds one of them anyway, `make dev` says what and stops.
+
+To exercise the API without the browser, in a **second** terminal tab:
+
+```bash
+make smoke        # exercises the API end to end, including a two-model run
+```
+
+`make run-catalog`, `run-orchestrator`, `run-worker`, `run-results`,
+`run-mock-llm` and `run-bff` start one service each, if you'd rather watch them in separate
+tabs. Start `make run-worker` in several tabs to watch Workers share the
+load. Watch the topics in the Redpanda Console at http://localhost:18080.
+
+`make help` lists every command.
+
+## Web app
+
+`web/` is React 19 + TypeScript (strict) built with Vite, styled with
+Tailwind and shadcn/ui components, with charts in Recharts.
+
+- **One origin.** In development Vite forwards `/api` (SSE included) to the
+  BFF; in production the BFF serves the built app (`make web-build`, then
+  `BFF_WEB_DIR=web/dist`), with `index.html` for client routes and
+  long-lived caching for hashed assets. The httpOnly session cookie just
+  works, and there is no CORS to configure.
+- **Types generated from Rust.** `web/src/api/generated` is written by
+  [ts-rs](https://github.com/Aleph-Alpha/ts-rs) from the BFF's JSON types; a
+  test fails if the committed copy is stale (`make web-types` regenerates it).
+- **Server state in TanStack Query.** No other global store. Lists page with
+  the API's cursors.
+- **Live progress.** The run page opens one `EventSource`; each snapshot is
+  written into the query cache, and the stream is closed on `end` (left
+  open, `EventSource` would reconnect forever). The runs list polls every
+  3 s only while a run is active: browsers allow 6 HTTP/1.1 connections per
+  site, so a stream per row would starve every other request.
+- **Prompt preview from the server.** The eval builder shows the template
+  rendered against real samples by `POST /evals/preview`, which uses the
+  Orchestrator's own template code, so the preview can't disagree with what
+  models are sent.
+
+## REST API (v1)
+
+All endpoints are under `/api/v1`. Errors always look like
+`{"error": {"code": "not_found", "message": "dataset not found"}}`.
+Lists use cursor pagination: `?limit=25&cursor=<next_cursor>`.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/auth/register`, `/auth/login` | Sets an httpOnly session cookie and returns a bearer token |
+| POST | `/auth/logout` | Clears the cookie |
+| GET | `/auth/me` | |
+| GET | `/provider-models[/{id}]` | `?include_disabled=true` |
+| POST, PATCH | `/provider-models[/{id}]` | Admin only |
+| POST | `/datasets` | Multipart: `name`, `description`, then `file` (JSONL) |
+| POST | `/datasets/{id}/versions` | Multipart: `file` |
+| GET | `/datasets`, `/datasets/{id}` | |
+| GET | `/dataset-versions/{id}/samples` | Paged |
+| POST | `/evals`, `/evals/{id}/versions` | Template plus scorer (`exact_match`, `regex`, `json_schema`, `llm_judge`) |
+| GET | `/evals`, `/evals/{id}`, `/evals/{id}/snapshot?version=N` | |
+| POST | `/evals/preview` | `{"dataset_version_id", "prompt_template", "limit"?}`: the template rendered against the first samples (default 3, at most 10) |
+| POST | `/runs` | `{"eval_id", "eval_version"?, "model_ids": [...], "max_output_tokens"?}`; returns `201` with status `pending` |
+| GET | `/runs`, `/runs/{id}` | `?eval_id=` filter; the detail has per-model `succeeded`/`failed` counts |
+| GET | `/runs/{id}/events` | **Server-Sent Events**: a `progress` snapshot at once, another on each change, then `end`; the stream then closes |
+| GET | `/runs/{id}/summary` | Per model: pass rate, mean score, p50/p95 latency, tokens, cost, errors by kind |
+| GET | `/runs/{id}/results` | Per-sample prompt, expected, output, score; `?model_id=`, `?outcome=passed\|failed\|errored`, paged |
+| GET | `/healthz`, `/readyz` | Liveness; readiness checks the Catalog, Orchestrator and Results services |
+
+Watch a run from a terminal (the browser's `EventSource` uses the session
+cookie the same way):
+
+```bash
+curl -N -b cookies.txt http://127.0.0.1:8000/api/v1/runs/<run-id>/events
+```
+
+Counts in progress and summaries: `passed + failed` were scored;
+`errored` never got an answer to score (provider errors, timeouts). The
+pass rate is `passed / (passed + failed)`.
+
+For now runs accept only `mock` models, and evals scored by `llm_judge`
+are refused (both arrive on Day 10). Run statuses: `pending` → `expanding`
+→ `running` → `completed` (or `failed`).
+
+Dataset format, one JSON object per line:
+
+```json
+{"input": "What is 7 * 8?", "expected": "56", "metadata": {"topic": "multiplication"}}
+```
+
+## Testing
+
+```bash
+make test   # Rust unit and integration tests (Docker required) and the web app's tests
+make lint   # clippy (warnings as errors); the web app's tsc, ESLint and Prettier
+make e2e    # the browser test, against a running `make dev`
+```
+
+- **Unit tests:** JSONL parsing, template and scorer validation, password
+  hashing, JWT handling, error mapping.
+- **Catalog integration tests:** a real Postgres per test via testcontainers,
+  the real gRPC server on an ephemeral port. They cover chunked uploads,
+  truncated and oversized uploads committing nothing, 8 concurrent uploads
+  getting distinct versions, ownership isolation and pagination.
+- **BFF end-to-end tests:** HTTP → BFF → gRPC → Catalog → Postgres, covering
+  cookie and bearer auth, admin-only routes, streamed multipart uploads and
+  error mapping.
+- **Orchestrator integration tests:** Postgres, a real Catalog and a real
+  Redpanda. Tasks are published exactly once per sample × model;
+  duplicate and conflicting redelivered results count once; a crash
+  mid-expansion resumes without duplicates; unrunnable runs are refused
+  and leave nothing behind.
+- **Worker tests:** retries, timeouts and non-retryable errors against the
+  mock LLM; on Redpanda, every scorer, unsupported providers, a junk
+  message, and offsets committed only after results are published.
+  A property test checks the offset tracker never commits past
+  unfinished work.
+- **Results integration tests:** Postgres, Redpanda and Redis. Results
+  arriving before their run's `RunStarted` are kept; redelivered results
+  (even with a different outcome) count once; p50/p95, pass rate, mean
+  score and cost are exact; 200 results produce a handful of coalesced
+  snapshots whose last one is exact.
+- **Whole-system test:** all six services in one process, two Workers in
+  one group. Twenty SSE viewers share a single Redis subscription, each sees
+  only newer snapshots and a final `end`; a late viewer gets the final
+  state at once; strangers get 404; summaries and per-sample results match.
+- **BFF:** the prompt preview renders exactly like the Orchestrator and
+  enforces ownership; the built web app is served with client routes,
+  cache headers, JSON 404s for unknown API paths; the web app's TypeScript
+  types match the Rust types.
+- **Web component tests** (Vitest, Testing Library, MSW): signing in and
+  being sent back; safe redirects; members kept off admin pages; the run
+  page following a scripted SSE stream (stale snapshots ignored,
+  reconnecting shown, stream closed on `end`, final numbers refetched);
+  result filters kept in the URL; the eval builder's server preview and
+  template errors; dollar prices converted to exact micro-dollars.
+- **Browser test** (Playwright, `make e2e`): a new user signs up, uploads
+  the example dataset, builds an eval, runs it on two mock models, watches
+  it complete live and filters the results.
+
+## Build plan
+
+| Days | Milestone | |
+|---|---|---|
+| 1–2 | Workspace, infrastructure, proto contracts, Catalog, BFF, auth, migrations | ✅ |
+| 3–4 | Orchestrator and Worker with the Mock provider; tasks flow through Kafka | ✅ |
+| 5 | Results service, aggregates, Redis pub/sub, SSE | ✅ |
+| 6–7 | React UI: datasets, eval builder, run launcher, live progress | ✅ |
+| 8–9 | Leases, retries, DLQ, idempotency, cancellation, chaos test | |
+| 10 | Distributed rate limiting, real provider adapters, LLM-as-judge | |
+| 11 | CI pipeline, coverage | |
+| 12 | OpenTelemetry tracing, Grafana, run comparison | |
+| 13 | Deployment, multi-arch images, Tauri desktop builds | |
+| 14 | Docs, benchmarks, demo | |

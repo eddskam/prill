@@ -1,0 +1,324 @@
+syntax = "proto3";
+
+package crucible.catalog.v1;
+
+// The Catalog service owns users, provider models, datasets and eval
+// definitions. Datasets and evals are append-only: every change creates a new
+// immutable version, so a run can pin exactly what it evaluated.
+//
+// Conventions:
+// - IDs are UUIDv7 strings.
+// - Timestamps are Unix epoch milliseconds.
+// - Free-form JSON (sample metadata, scorer config) travels as a JSON string.
+// - Every user-scoped call carries a Caller, set by the BFF after it has
+//   authenticated the request. The Catalog trusts it, so it must only be
+//   reachable on the internal network.
+service CatalogService {
+  // Users
+  rpc CreateUser(CreateUserRequest) returns (User);
+  rpc VerifyCredentials(VerifyCredentialsRequest) returns (User);
+  rpc GetUser(GetUserRequest) returns (User);
+
+  // Provider models (admin-managed, readable by everyone)
+  rpc CreateProviderModel(CreateProviderModelRequest) returns (ProviderModel);
+  rpc UpdateProviderModel(UpdateProviderModelRequest) returns (ProviderModel);
+  rpc GetProviderModel(GetProviderModelRequest) returns (ProviderModel);
+  rpc ListProviderModels(ListProviderModelsRequest) returns (ListProviderModelsResponse);
+
+  // Datasets. Upload is client-streaming: one header, any number of chunks,
+  // then a finish message. A stream that ends without `finish` is rejected,
+  // so a dropped connection can never commit a truncated dataset.
+  rpc UploadDataset(stream UploadDatasetRequest) returns (DatasetVersion);
+  rpc GetDataset(GetDatasetRequest) returns (DatasetDetail);
+  rpc ListDatasets(ListDatasetsRequest) returns (ListDatasetsResponse);
+  rpc ListSamples(ListSamplesRequest) returns (ListSamplesResponse);
+
+  // Evals
+  rpc CreateEval(CreateEvalRequest) returns (EvalVersion);
+  rpc CreateEvalVersion(CreateEvalVersionRequest) returns (EvalVersion);
+  rpc GetEval(GetEvalRequest) returns (EvalDetail);
+  rpc ListEvals(ListEvalsRequest) returns (ListEvalsResponse);
+
+  // Everything the Orchestrator needs to expand a run, pinned to one eval
+  // version and the exact dataset version it references.
+  rpc GetEvalSnapshot(GetEvalSnapshotRequest) returns (EvalSnapshot);
+}
+
+// ---------- shared ----------
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_MEMBER = 1;
+  ROLE_ADMIN = 2;
+}
+
+message Caller {
+  string user_id = 1;
+  Role role = 2;
+}
+
+message PageRequest {
+  // 1..=100; 0 means the server default (25).
+  uint32 limit = 1;
+  // Opaque cursor from a previous response's next_cursor. Empty = first page.
+  string cursor = 2;
+}
+
+// ---------- users ----------
+
+message User {
+  string id = 1;
+  string email = 2;
+  Role role = 3;
+  int64 created_at_ms = 4;
+}
+
+message CreateUserRequest {
+  string email = 1;
+  string password = 2;
+  // Must be MEMBER or unset. Admins are provisioned by configuration
+  // (ADMIN_EMAIL / ADMIN_PASSWORD), never over the API.
+  Role role = 3;
+}
+
+message VerifyCredentialsRequest {
+  string email = 1;
+  string password = 2;
+}
+
+message GetUserRequest {
+  string id = 1;
+}
+
+// ---------- provider models ----------
+
+enum Provider {
+  PROVIDER_UNSPECIFIED = 0;
+  PROVIDER_ANTHROPIC = 1;
+  PROVIDER_OPENAI = 2;
+  PROVIDER_OLLAMA = 3;
+  PROVIDER_MOCK = 4;
+}
+
+message ProviderModel {
+  string id = 1;
+  Provider provider = 2;
+  string model_name = 3;
+  string display_name = 4;
+  uint32 rpm_limit = 5;
+  uint32 tpm_limit = 6;
+  // Prices in micro-USD per million tokens ($3.00 / MTok = 3000000).
+  uint64 price_in_micros_per_mtok = 7;
+  uint64 price_out_micros_per_mtok = 8;
+  bool enabled = 9;
+  int64 created_at_ms = 10;
+  int64 updated_at_ms = 11;
+}
+
+message CreateProviderModelRequest {
+  Caller caller = 1;
+  Provider provider = 2;
+  string model_name = 3;
+  string display_name = 4;
+  uint32 rpm_limit = 5;
+  uint32 tpm_limit = 6;
+  uint64 price_in_micros_per_mtok = 7;
+  uint64 price_out_micros_per_mtok = 8;
+}
+
+message UpdateProviderModelRequest {
+  Caller caller = 1;
+  string id = 2;
+  optional string display_name = 3;
+  optional uint32 rpm_limit = 4;
+  optional uint32 tpm_limit = 5;
+  optional uint64 price_in_micros_per_mtok = 6;
+  optional uint64 price_out_micros_per_mtok = 7;
+  optional bool enabled = 8;
+}
+
+message GetProviderModelRequest {
+  string id = 1;
+}
+
+message ListProviderModelsRequest {
+  bool include_disabled = 1;
+}
+
+message ListProviderModelsResponse {
+  repeated ProviderModel models = 1;
+}
+
+// ---------- datasets ----------
+
+message Dataset {
+  string id = 1;
+  string owner_id = 2;
+  string name = 3;
+  string description = 4;
+  uint32 latest_version = 5;
+  int64 created_at_ms = 6;
+  int64 updated_at_ms = 7;
+}
+
+message DatasetVersion {
+  string id = 1;
+  string dataset_id = 2;
+  uint32 version = 3;
+  string sha256 = 4;
+  uint64 size_bytes = 5;
+  uint32 sample_count = 6;
+  int64 created_at_ms = 7;
+}
+
+message DatasetDetail {
+  Dataset dataset = 1;
+  // Newest first.
+  repeated DatasetVersion versions = 2;
+}
+
+message UploadHeader {
+  Caller caller = 1;
+  oneof target {
+    // Create a new dataset (version 1) with this name.
+    string new_dataset_name = 2;
+    // Add the next version to an existing dataset.
+    string dataset_id = 3;
+  }
+  // Only used when creating a new dataset.
+  string description = 4;
+}
+
+message UploadFinish {
+  // Total bytes the client sent; must match what the server received.
+  uint64 total_bytes = 1;
+}
+
+message UploadDatasetRequest {
+  oneof payload {
+    UploadHeader header = 1;
+    bytes chunk = 2;
+    UploadFinish finish = 3;
+  }
+}
+
+message GetDatasetRequest {
+  Caller caller = 1;
+  string id = 2;
+}
+
+message ListDatasetsRequest {
+  Caller caller = 1;
+  PageRequest page = 2;
+}
+
+message ListDatasetsResponse {
+  repeated Dataset datasets = 1;
+  string next_cursor = 2;
+}
+
+message Sample {
+  string id = 1;
+  string dataset_version_id = 2;
+  uint32 ordinal = 3;
+  string input = 4;
+  optional string expected = 5;
+  string metadata_json = 6;
+}
+
+message ListSamplesRequest {
+  Caller caller = 1;
+  string dataset_version_id = 2;
+  PageRequest page = 3;
+}
+
+message ListSamplesResponse {
+  repeated Sample samples = 1;
+  string next_cursor = 2;
+}
+
+// ---------- evals ----------
+
+enum ScorerType {
+  SCORER_TYPE_UNSPECIFIED = 0;
+  SCORER_TYPE_EXACT_MATCH = 1;
+  SCORER_TYPE_REGEX = 2;
+  SCORER_TYPE_JSON_SCHEMA = 3;
+  SCORER_TYPE_LLM_JUDGE = 4;
+}
+
+message Eval {
+  string id = 1;
+  string owner_id = 2;
+  string name = 3;
+  string description = 4;
+  uint32 latest_version = 5;
+  int64 created_at_ms = 6;
+  int64 updated_at_ms = 7;
+}
+
+message EvalVersion {
+  string id = 1;
+  string eval_id = 2;
+  uint32 version = 3;
+  string dataset_version_id = 4;
+  string prompt_template = 5;
+  ScorerType scorer_type = 6;
+  string scorer_config_json = 7;
+  int64 created_at_ms = 8;
+}
+
+message EvalDetail {
+  Eval eval = 1;
+  // Newest first.
+  repeated EvalVersion versions = 2;
+}
+
+message EvalSpec {
+  string dataset_version_id = 1;
+  string prompt_template = 2;
+  ScorerType scorer_type = 3;
+  string scorer_config_json = 4;
+}
+
+message CreateEvalRequest {
+  Caller caller = 1;
+  string name = 2;
+  string description = 3;
+  EvalSpec spec = 4;
+}
+
+message CreateEvalVersionRequest {
+  Caller caller = 1;
+  string eval_id = 2;
+  EvalSpec spec = 3;
+}
+
+message GetEvalRequest {
+  Caller caller = 1;
+  string id = 2;
+}
+
+message ListEvalsRequest {
+  Caller caller = 1;
+  PageRequest page = 2;
+}
+
+message ListEvalsResponse {
+  repeated Eval evals = 1;
+  string next_cursor = 2;
+}
+
+message GetEvalSnapshotRequest {
+  Caller caller = 1;
+  string eval_id = 2;
+  // 0 = latest version.
+  uint32 version = 3;
+}
+
+message EvalSnapshot {
+  Eval eval = 1;
+  EvalVersion eval_version = 2;
+  DatasetVersion dataset_version = 3;
+  string dataset_name = 4;
+}

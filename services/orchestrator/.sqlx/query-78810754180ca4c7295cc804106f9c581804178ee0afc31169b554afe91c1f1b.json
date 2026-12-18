@@ -1,0 +1,331 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT * FROM runs\n           WHERE ($1::uuid IS NULL OR owner_id = $1)\n             AND ($2::uuid IS NULL OR eval_id = $2)\n             AND ($3::uuid IS NULL OR id < $3)\n           ORDER BY id DESC LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "owner_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "owner_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_role",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "owner_role"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "eval_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "eval_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "eval_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "eval_name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "eval_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "eval_version"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "eval_version_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "eval_version_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "dataset_version_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "dataset_version_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "dataset_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "dataset_name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "prompt_template",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "prompt_template"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "scorer_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "scorer_type"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "scorer_config",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "scorer_config"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "max_output_tokens",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "max_output_tokens"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "sample_count",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "sample_count"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "model_count",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "model_count"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "total_tasks",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "total_tasks"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "expanded_samples",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "expanded_samples"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "expansion_cursor",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "expansion_cursor"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "succeeded",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "succeeded"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "failed",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "failed"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "failure_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "failure_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 23,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 24,
+        "name": "started_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "ordinal": 25,
+        "name": "finished_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "finished_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "78810754180ca4c7295cc804106f9c581804178ee0afc31169b554afe91c1f1b"
+}

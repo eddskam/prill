@@ -1,0 +1,258 @@
+//! Consumes `eval.results` and `eval.runs` in the Results service's own
+//! consumer group. The Orchestrator reads `eval.results` too, in its group:
+//! Kafka delivers every result to both.
+//!
+//! An offset is stored only after the message's effect is committed to
+//! Postgres, so a crash replays messages rather than losing them; replays
+//! are harmless because applying either kind of message is idempotent.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use crucible_messaging::rdkafka::Message as _;
+use crucible_messaging::rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
+use crucible_messaging::rdkafka::message::BorrowedMessage;
+use crucible_proto::catalog::v1 as cat;
+use crucible_proto::events::v1 as ev;
+use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::model;
+use crate::progress::Dirty;
+use crate::repo::{self, NewResult, StartedModel, StartedRun};
+
+const MAX_ERROR_CHARS: usize = 2_000;
+
+pub struct ResultsConsumer {
+    pub pool: PgPool,
+    pub consumer: StreamConsumer,
+    pub results_topic: String,
+    pub runs_topic: String,
+    pub dirty: Arc<Dirty>,
+}
+
+/// What a message turned into, once checked.
+enum Change<'a> {
+    Result(NewResult<'a>),
+    Started(StartedRun<'a>),
+    Finished { run_id: Uuid, state: &'static str, reason: Option<&'a str>, total: i32, at: DateTime<Utc> },
+}
+
+impl ResultsConsumer {
+    pub async fn run(self, shutdown: CancellationToken) {
+        loop {
+            let msg = tokio::select! {
+                () = shutdown.cancelled() => break,
+                msg = self.consumer.recv() => msg,
+            };
+            match msg {
+                Ok(m) => {
+                    if self.handle(&m, &shutdown).await
+                        && let Err(e) = self.consumer.store_offset_from_message(&m)
+                    {
+                        tracing::warn!(error = %e, "could not store offset");
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "kafka receive error");
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+        }
+        // Commit what was stored so a restart doesn't replay it.
+        let _ = self.consumer.commit_consumer_state(CommitMode::Sync);
+    }
+
+    /// Returns whether the message is done with (applied, or skipped as
+    /// unusable). `false` only when shutting down mid-retry.
+    async fn handle(&self, m: &BorrowedMessage<'_>, shutdown: &CancellationToken) -> bool {
+        let skip = |why: &str| {
+            // Poison message: skip it (a dead-letter topic comes later).
+            tracing::warn!(
+                topic = m.topic(),
+                partition = m.partition(),
+                offset = m.offset(),
+                why,
+                "skipping message"
+            );
+            true
+        };
+        let result: ev::EvalResult;
+        let run_event: ev::RunEvent;
+        let change = if m.topic() == self.results_topic {
+            result = match crucible_messaging::decode(m, crucible_messaging::EVAL_RESULT_TYPE) {
+                Ok(r) => r,
+                Err(e) => return skip(&e.to_string()),
+            };
+            match to_result(&result) {
+                Ok(r) => Change::Result(r),
+                Err(why) => return skip(why),
+            }
+        } else if m.topic() == self.runs_topic {
+            run_event = match crucible_messaging::decode(m, crucible_messaging::RUN_EVENT_TYPE) {
+                Ok(e) => e,
+                Err(e) => return skip(&e.to_string()),
+            };
+            match to_run_change(&run_event) {
+                Ok(c) => c,
+                Err(why) => return skip(why),
+            }
+        } else {
+            return skip("unexpected topic");
+        };
+
+        // Database trouble is retried, never skipped: skipping loses data.
+        loop {
+            match self.apply(&change).await {
+                Ok(()) => return true,
+                Err(e) => {
+                    tracing::error!(error = %e, "could not apply message; retrying");
+                    tokio::select! {
+                        () = shutdown.cancelled() => return false,
+                        () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    async fn apply(&self, change: &Change<'_>) -> sqlx::Result<()> {
+        match change {
+            Change::Result(r) => {
+                if repo::record_result(&self.pool, r).await? {
+                    self.dirty.mark(r.run_id);
+                } else {
+                    tracing::debug!(task_id = %r.task_id, "duplicate result ignored");
+                }
+            }
+            Change::Started(s) => {
+                repo::apply_run_started(&self.pool, s).await?;
+                self.dirty.mark(s.run_id);
+            }
+            Change::Finished { run_id, state, reason, total, at } => {
+                repo::apply_run_finished(&self.pool, *run_id, state, *reason, *total, *at).await?;
+                tracing::info!(%run_id, state, "run finished");
+                self.dirty.mark_urgent(*run_id);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn uuid(s: &str) -> Result<Uuid, &'static str> {
+    Uuid::parse_str(s).map_err(|_| "malformed id")
+}
+
+fn time(ms: i64) -> Option<DateTime<Utc>> {
+    (ms > 0).then(|| DateTime::from_timestamp_millis(ms)).flatten()
+}
+
+fn int(v: u32) -> i32 {
+    i32::try_from(v).unwrap_or(i32::MAX)
+}
+
+fn to_result(r: &ev::EvalResult) -> Result<NewResult<'_>, &'static str> {
+    let mut new = NewResult {
+        task_id: uuid(&r.task_id)?,
+        run_id: uuid(&r.run_id)?,
+        provider_model_id: uuid(&r.provider_model_id)?,
+        sample_id: uuid(&r.sample_id)?,
+        sample_ordinal: int(r.sample_ordinal),
+        attempt: int(r.attempt.max(1)),
+        worker_id: &r.worker_id,
+        prompt: &r.prompt,
+        expected: r.expected.as_deref(),
+        outcome: "errored",
+        output: None,
+        score: None,
+        score_detail: "",
+        latency_ms: None,
+        input_tokens: 0,
+        output_tokens: 0,
+        provider_calls: 0,
+        error_kind: None,
+        error_message: None,
+        finished_at: time(r.finished_at_ms),
+    };
+    match &r.outcome {
+        Some(ev::eval_result::Outcome::Success(s)) => {
+            let score = s.score.as_ref().ok_or("success without a score")?;
+            let usage = s.usage.unwrap_or_default();
+            new.outcome = if score.passed { "passed" } else { "failed" };
+            new.output = Some(&s.output);
+            new.score = Some(score.value);
+            new.score_detail = &score.detail;
+            new.latency_ms = Some(int(s.latency_ms));
+            new.input_tokens = int(usage.input_tokens);
+            new.output_tokens = int(usage.output_tokens);
+            new.provider_calls = int(s.provider_calls);
+        }
+        Some(ev::eval_result::Outcome::Failure(f)) => {
+            let kind = ev::FailureKind::try_from(f.kind).unwrap_or(ev::FailureKind::Unspecified);
+            new.error_kind = Some(model::failure_kind(kind));
+            new.error_message = Some(clip(&f.message));
+            new.provider_calls = int(f.provider_calls);
+        }
+        None => return Err("result without an outcome"),
+    }
+    Ok(new)
+}
+
+fn to_run_change(e: &ev::RunEvent) -> Result<Change<'_>, &'static str> {
+    let run_id = uuid(&e.run_id)?;
+    match &e.event {
+        Some(ev::run_event::Event::Started(s)) => Ok(Change::Started(StartedRun {
+            run_id,
+            owner_id: uuid(&s.owner_id)?,
+            eval_id: uuid(&s.eval_id)?,
+            eval_name: &s.eval_name,
+            eval_version: int(s.eval_version),
+            dataset_name: &s.dataset_name,
+            total_tasks: int(s.total_tasks),
+            created_at: time(s.created_at_ms).unwrap_or_else(Utc::now),
+            models: s
+                .models
+                .iter()
+                .map(|m| {
+                    Ok(StartedModel {
+                        provider_model_id: uuid(&m.provider_model_id)?,
+                        provider: model::provider_to_db(
+                            cat::Provider::try_from(m.provider).unwrap_or(cat::Provider::Unspecified),
+                        ),
+                        model_name: &m.model_name,
+                        display_name: &m.display_name,
+                        price_in_micros_per_mtok: i64::try_from(m.price_in_micros_per_mtok)
+                            .unwrap_or(i64::MAX),
+                        price_out_micros_per_mtok: i64::try_from(m.price_out_micros_per_mtok)
+                            .unwrap_or(i64::MAX),
+                    })
+                })
+                .collect::<Result<_, &'static str>>()?,
+        })),
+        Some(ev::run_event::Event::Finished(f)) => {
+            let state = match ev::RunOutcome::try_from(f.outcome) {
+                Ok(ev::RunOutcome::Completed) => "completed",
+                Ok(ev::RunOutcome::Failed) => "failed",
+                _ => return Err("run finished without an outcome"),
+            };
+            Ok(Change::Finished {
+                run_id,
+                state,
+                reason: (!f.failure_reason.is_empty()).then_some(f.failure_reason.as_str()),
+                total: int(f.total_tasks),
+                at: time(e.occurred_at_ms).unwrap_or_else(Utc::now),
+            })
+        }
+        None => Err("run event without a body"),
+    }
+}
+
+/// Error messages are clipped; they are for people, not machines.
+fn clip(s: &str) -> &str {
+    match s.char_indices().nth(MAX_ERROR_CHARS) {
+        Some((i, _)) => &s[..i],
+        None => s,
+    }
+}

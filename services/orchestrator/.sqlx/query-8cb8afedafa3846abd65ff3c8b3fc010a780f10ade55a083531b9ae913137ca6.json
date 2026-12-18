@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tasks (id, run_id, provider_model_id, sample_id, sample_ordinal, prompt, expected)\n           SELECT u.id, $2, u.model, u.sample, u.ordinal, u.prompt, u.expected\n           FROM UNNEST($1::uuid[], $3::uuid[], $4::uuid[], $5::int4[], $6::text[], $7::text[])\n                AS u(id, model, sample, ordinal, prompt, expected)\n           ON CONFLICT (run_id, sample_id, provider_model_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid",
+        "UuidArray",
+        "UuidArray",
+        "Int4Array",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8cb8afedafa3846abd65ff3c8b3fc010a780f10ade55a083531b9ae913137ca6"
+}

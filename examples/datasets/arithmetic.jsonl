@@ -1,0 +1,8 @@
+{"input": "What is 2 + 2? Reply with the number only.", "expected": "4", "metadata": {"topic": "addition", "difficulty": "easy"}}
+{"input": "What is 7 * 8? Reply with the number only.", "expected": "56", "metadata": {"topic": "multiplication", "difficulty": "easy"}}
+{"input": "What is 144 / 12? Reply with the number only.", "expected": "12", "metadata": {"topic": "division", "difficulty": "easy"}}
+{"input": "What is 15% of 80? Reply with the number only.", "expected": "12", "metadata": {"topic": "percentages", "difficulty": "medium"}}
+{"input": "What is 2 to the power of 10? Reply with the number only.", "expected": "1024", "metadata": {"topic": "exponents", "difficulty": "medium"}}
+{"input": "What is the square root of 169? Reply with the number only.", "expected": "13", "metadata": {"topic": "roots", "difficulty": "medium"}}
+{"input": "What is 17 * 23? Reply with the number only.", "expected": "391", "metadata": {"topic": "multiplication", "difficulty": "hard"}}
+{"input": "What is 1000 - 387? Reply with the number only.", "expected": "613", "metadata": {"topic": "subtraction", "difficulty": "easy"}}

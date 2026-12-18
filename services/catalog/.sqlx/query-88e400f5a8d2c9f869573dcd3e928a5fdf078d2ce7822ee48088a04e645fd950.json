@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE datasets SET latest_version = latest_version + 1, updated_at = now()\n           WHERE id = $1 RETURNING latest_version",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "latest_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "datasets",
+            "name": "latest_version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "88e400f5a8d2c9f869573dcd3e928a5fdf078d2ce7822ee48088a04e645fd950"
+}

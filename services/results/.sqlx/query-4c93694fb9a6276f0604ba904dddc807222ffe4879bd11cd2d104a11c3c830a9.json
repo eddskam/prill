@@ -1,0 +1,172 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT provider_model_id, provider, model_name, display_name, price_in_micros_per_mtok,\n                  price_out_micros_per_mtok, total, passed, failed, errored, score_sum, input_tokens, output_tokens\n           FROM run_models WHERE run_id = $1\n           ORDER BY position NULLS LAST, provider_model_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "provider_model_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "provider_model_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "provider",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "model_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "model_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "price_in_micros_per_mtok",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "price_in_micros_per_mtok"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "price_out_micros_per_mtok",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "price_out_micros_per_mtok"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "total",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "total"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "passed",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "passed"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "failed",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "failed"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "errored",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "errored"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "score_sum",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "score_sum"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "input_tokens",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "input_tokens"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "output_tokens",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "output_tokens"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4c93694fb9a6276f0604ba904dddc807222ffe4879bd11cd2d104a11c3c830a9"
+}

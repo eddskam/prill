@@ -1,0 +1,40 @@
+[package]
+name = "catalog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+argon2 = "0.6.0"
+bytes = "1.12.2"
+chrono = { version = "0.4.46", default-features = false, features = ["std", "clock"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+crucible-common = { version = "0.1.0", path = "../../crates/common" }
+crucible-evalkit = { version = "0.1.0", path = "../../crates/evalkit" }
+crucible-proto = { version = "0.1.0", path = "../../crates/proto" }
+futures = "0.3.34"
+hex = "0.4.3"
+object_store = { version = "0.14.2", features = ["aws"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["full"] }
+tokio-stream = { version = "0.1.19", features = ["net"] }
+tonic = "0.14.10"
+tonic-health = "0.14.10"
+tracing = "0.1.44"
+uuid = { version = "1.29.3", features = ["v7", "serde"] }
+
+[dev-dependencies]
+futures = "0.3.34"
+serde_json = "1.0.157"
+testcontainers-modules = { version = "0.15.0", features = ["postgres"] }
+tokio-stream = { version = "0.1.19", features = ["net"] }
+uuid = "1.29.3"

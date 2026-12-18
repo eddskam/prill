@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE runs SET\n             succeeded = succeeded + $2,\n             failed = failed + $3,\n             status = CASE WHEN status = 'running' AND succeeded + failed + 1 >= total_tasks\n                           THEN 'completed' ELSE status END,\n             finished_at = CASE WHEN status = 'running' AND succeeded + failed + 1 >= total_tasks\n                                THEN now() ELSE finished_at END,\n             updated_at = now()\n           WHERE id = $1\n           RETURNING status",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e2be3125aa840c9a8506e2bc61ca7511191667337f056bd634744b8448b661d9"
+}

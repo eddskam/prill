@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT provider_model_id, provider, model_name, display_name,\n                  price_in_micros_per_mtok, price_out_micros_per_mtok\n           FROM run_models WHERE run_id = $1 ORDER BY position",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "provider_model_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "provider_model_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "provider",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "model_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "model_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "price_in_micros_per_mtok",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "price_in_micros_per_mtok"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "price_out_micros_per_mtok",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "price_out_micros_per_mtok"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "09fe0fcbfe8178dd2ff8ad5a36b1a6d683a92fbc8126db4dfda92aa6dd7e63bb"
+}

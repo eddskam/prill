@@ -1,0 +1,280 @@
+//! gRPC handlers.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use crucible_common::{cursor, id};
+use crucible_evalkit::scorer;
+use crucible_proto::catalog::v1 as cat;
+use crucible_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
+use crucible_proto::orchestrator::v1 as pb;
+use crucible_proto::orchestrator::v1::orchestrator_service_server::OrchestratorService;
+use sqlx::PgPool;
+use tokio::sync::Notify;
+use tonic::transport::Channel;
+use tonic::{Request, Response, Status};
+use uuid::Uuid;
+
+use crate::error::{OrchError, Result};
+use crate::model::{self, Caller, RunStatus};
+use crate::repo::{self, NewRun, NewRunModel, RunModelRow, RunRow};
+
+pub const MAX_MODELS_PER_RUN: usize = 10;
+pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 1024;
+pub const MAX_OUTPUT_TOKENS: u32 = 32_768;
+
+#[derive(Clone)]
+pub struct OrchestratorGrpc {
+    pool: PgPool,
+    catalog: CatalogServiceClient<Channel>,
+    /// Wakes the expander as soon as a run is recorded.
+    expand_wakeup: Arc<Notify>,
+}
+
+impl OrchestratorGrpc {
+    pub fn new(pool: PgPool, catalog: CatalogServiceClient<Channel>, expand_wakeup: Arc<Notify>) -> Self {
+        Self { pool, catalog, expand_wakeup }
+    }
+
+    async fn create_run(&self, r: pb::CreateRunRequest) -> Result<pb::Run> {
+        let caller = Caller::from_proto(r.caller)?;
+        let eval_id = id::parse_id("eval_id", &r.eval_id)?;
+        let model_ids = parse_model_ids(&r.provider_model_ids)?;
+        let max_output_tokens = match r.max_output_tokens {
+            0 => DEFAULT_MAX_OUTPUT_TOKENS,
+            n if n > MAX_OUTPUT_TOKENS => {
+                return Err(OrchError::invalid(format!(
+                    "max_output_tokens must be at most {MAX_OUTPUT_TOKENS}"
+                )));
+            }
+            n => n,
+        };
+
+        // The Catalog checks the caller may read the eval (and its dataset).
+        let snapshot = self
+            .catalog
+            .clone()
+            .get_eval_snapshot(cat::GetEvalSnapshotRequest {
+                caller: Some(caller.to_proto()),
+                eval_id: eval_id.to_string(),
+                version: r.eval_version,
+            })
+            .await
+            .map_err(OrchError::Catalog)?
+            .into_inner();
+        let incomplete = || OrchError::Catalog(Status::internal("incomplete eval snapshot"));
+        let eval = snapshot.eval.ok_or_else(incomplete)?;
+        let version = snapshot.eval_version.ok_or_else(incomplete)?;
+        let dataset = snapshot.dataset_version.ok_or_else(incomplete)?;
+
+        let scorer_type =
+            cat::ScorerType::try_from(version.scorer_type).unwrap_or(cat::ScorerType::Unspecified);
+        let (scorer_db, kind) = model::scorer_to_db(scorer_type).ok_or_else(incomplete)?;
+        if kind == scorer::Kind::LlmJudge {
+            return Err(OrchError::FailedPrecondition(
+                "llm_judge scoring is not available yet; use exact_match, regex or json_schema".into(),
+            ));
+        }
+        let scorer_config = scorer::Config::parse(kind, &version.scorer_config_json)
+            .map_err(|e| OrchError::FailedPrecondition(format!("the eval's scorer config can't run: {e}")))?
+            .to_json();
+
+        let mut models = Vec::with_capacity(model_ids.len());
+        for model_id in &model_ids {
+            models.push(self.runnable_model(*model_id).await?);
+        }
+
+        let row = repo::insert_run(
+            &self.pool,
+            &NewRun {
+                id: id::new_id(),
+                owner_id: caller.user_id,
+                owner_role: caller.role.as_str(),
+                eval_id,
+                eval_name: &eval.name,
+                eval_version: i32::try_from(version.version).map_err(|_| incomplete())?,
+                eval_version_id: id::parse_id("eval_version.id", &version.id)?,
+                dataset_version_id: id::parse_id("dataset_version.id", &dataset.id)?,
+                dataset_name: &snapshot.dataset_name,
+                prompt_template: &version.prompt_template,
+                scorer_type: scorer_db,
+                scorer_config: &scorer_config,
+                max_output_tokens: max_output_tokens as i32,
+                sample_count: i32::try_from(dataset.sample_count).map_err(|_| incomplete())?,
+            },
+            &models,
+        )
+        .await?;
+        tracing::info!(run_id = %row.id, eval_id = %eval_id, models = models.len(), "run created");
+        self.expand_wakeup.notify_one();
+        Ok(run_to_proto(&row))
+    }
+
+    /// Looks a model up in the Catalog and checks it can run today.
+    async fn runnable_model(&self, model_id: Uuid) -> Result<NewRunModel> {
+        let m = self
+            .catalog
+            .clone()
+            .get_provider_model(cat::GetProviderModelRequest { id: model_id.to_string() })
+            .await
+            .map_err(OrchError::Catalog)?
+            .into_inner();
+        if !m.enabled {
+            return Err(OrchError::FailedPrecondition(format!("model {} is disabled", m.display_name)));
+        }
+        let provider = cat::Provider::try_from(m.provider).unwrap_or(cat::Provider::Unspecified);
+        if provider != cat::Provider::Mock {
+            return Err(OrchError::FailedPrecondition(format!(
+                "model {} can't run yet: only mock models are supported until real provider adapters land",
+                m.display_name
+            )));
+        }
+        Ok(NewRunModel {
+            provider_model_id: model_id,
+            provider: model::provider_to_db(provider).expect("mock has a db name"),
+            model_name: m.model_name,
+            display_name: m.display_name,
+            price_in_micros_per_mtok: i64::try_from(m.price_in_micros_per_mtok).unwrap_or(i64::MAX),
+            price_out_micros_per_mtok: i64::try_from(m.price_out_micros_per_mtok).unwrap_or(i64::MAX),
+        })
+    }
+
+    async fn get_run(&self, r: pb::GetRunRequest) -> Result<pb::RunDetail> {
+        let caller = Caller::from_proto(r.caller)?;
+        let run_id = id::parse_id("run_id", &r.run_id)?;
+        let row = repo::get_run(&self.pool, run_id, caller.owner_filter())
+            .await?
+            .ok_or(OrchError::NotFound("run"))?;
+        let models = repo::run_models(&self.pool, run_id).await?;
+        let per_model = if row.model_count > 0 { row.total_tasks / row.model_count } else { 0 };
+        Ok(pb::RunDetail {
+            run: Some(run_to_proto(&row)),
+            models: models.iter().map(|m| run_model_to_proto(m, per_model)).collect(),
+        })
+    }
+
+    async fn list_runs(&self, r: pb::ListRunsRequest) -> Result<pb::ListRunsResponse> {
+        let caller = Caller::from_proto(r.caller)?;
+        let page = r.page.unwrap_or_default();
+        let limit = cursor::page_limit(page.limit);
+        let before = match page.cursor.as_str() {
+            "" => None,
+            c => Some(id::parse_id("cursor", &cursor::decode(c)?)?),
+        };
+        let eval_id = match r.eval_id.as_str() {
+            "" => None,
+            e => Some(id::parse_id("eval_id", e)?),
+        };
+        let mut rows =
+            repo::list_runs(&self.pool, caller.owner_filter(), eval_id, before, i64::from(limit) + 1).await?;
+        let next_cursor = if rows.len() > limit as usize {
+            rows.truncate(limit as usize);
+            rows.last().map(|r| cursor::encode(&r.id.to_string())).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Ok(pb::ListRunsResponse { runs: rows.iter().map(run_to_proto).collect(), next_cursor })
+    }
+}
+
+fn parse_model_ids(raw: &[String]) -> Result<Vec<Uuid>> {
+    if raw.is_empty() || raw.len() > MAX_MODELS_PER_RUN {
+        return Err(OrchError::invalid(format!(
+            "provider_model_ids must list 1 to {MAX_MODELS_PER_RUN} models"
+        )));
+    }
+    let mut seen = HashSet::new();
+    raw.iter()
+        .map(|s| {
+            let id = id::parse_id("provider_model_ids", s)?;
+            if !seen.insert(id) {
+                return Err(OrchError::invalid("provider_model_ids must be distinct"));
+            }
+            Ok(id)
+        })
+        .collect()
+}
+
+fn ms(t: DateTime<Utc>) -> i64 {
+    t.timestamp_millis()
+}
+
+fn count(n: i32) -> u32 {
+    u32::try_from(n).unwrap_or(0)
+}
+
+pub fn run_to_proto(r: &RunRow) -> pb::Run {
+    pb::Run {
+        id: r.id.to_string(),
+        owner_id: r.owner_id.to_string(),
+        eval_id: r.eval_id.to_string(),
+        eval_name: r.eval_name.clone(),
+        eval_version: count(r.eval_version),
+        dataset_version_id: r.dataset_version_id.to_string(),
+        dataset_name: r.dataset_name.clone(),
+        status: RunStatus::parse(&r.status).to_proto() as i32,
+        sample_count: count(r.sample_count),
+        model_count: count(r.model_count),
+        total_tasks: count(r.total_tasks),
+        succeeded: count(r.succeeded),
+        failed: count(r.failed),
+        failure_reason: r.failure_reason.clone().unwrap_or_default(),
+        created_at_ms: ms(r.created_at),
+        started_at_ms: r.started_at.map(ms).unwrap_or(0),
+        finished_at_ms: r.finished_at.map(ms).unwrap_or(0),
+    }
+}
+
+fn run_model_to_proto(m: &RunModelRow, total: i32) -> pb::RunModel {
+    pb::RunModel {
+        provider_model_id: m.provider_model_id.to_string(),
+        provider: model::provider_from_db(&m.provider) as i32,
+        model_name: m.model_name.clone(),
+        display_name: m.display_name.clone(),
+        total: count(total),
+        succeeded: count(m.succeeded),
+        failed: count(m.failed),
+    }
+}
+
+#[tonic::async_trait]
+impl OrchestratorService for OrchestratorGrpc {
+    async fn create_run(
+        &self,
+        req: Request<pb::CreateRunRequest>,
+    ) -> std::result::Result<Response<pb::Run>, Status> {
+        Ok(Response::new(OrchestratorGrpc::create_run(self, req.into_inner()).await?))
+    }
+
+    async fn get_run(
+        &self,
+        req: Request<pb::GetRunRequest>,
+    ) -> std::result::Result<Response<pb::RunDetail>, Status> {
+        Ok(Response::new(OrchestratorGrpc::get_run(self, req.into_inner()).await?))
+    }
+
+    async fn list_runs(
+        &self,
+        req: Request<pb::ListRunsRequest>,
+    ) -> std::result::Result<Response<pb::ListRunsResponse>, Status> {
+        Ok(Response::new(OrchestratorGrpc::list_runs(self, req.into_inner()).await?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_ids_must_be_present_distinct_and_capped() {
+        let a = Uuid::now_v7().to_string();
+        let b = Uuid::now_v7().to_string();
+        assert_eq!(parse_model_ids(&[a.clone(), b]).unwrap().len(), 2);
+        assert!(parse_model_ids(&[]).is_err());
+        assert!(parse_model_ids(&[a.clone(), a.clone()]).is_err());
+        assert!(parse_model_ids(&["nope".into()]).is_err());
+        let many: Vec<String> = (0..11).map(|_| Uuid::now_v7().to_string()).collect();
+        assert!(parse_model_ids(&many).is_err());
+    }
+}

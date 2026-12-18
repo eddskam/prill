@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE evals SET latest_version = latest_version + 1, updated_at = now()\n           WHERE id = $1 AND ($2::uuid IS NULL OR owner_id = $2)\n           RETURNING latest_version",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "latest_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "evals",
+            "name": "latest_version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5e685dd4f309b976f706fbc8521dba9f5172998bf782f18961f34222d4596a5f"
+}

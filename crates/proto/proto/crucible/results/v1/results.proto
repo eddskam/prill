@@ -1,0 +1,145 @@
+syntax = "proto3";
+
+// Results service: per-sample results, aggregates and live progress. It
+// learns everything from Kafka (`eval.results`, `eval.runs`) and is only
+// read over gRPC.
+package crucible.results.v1;
+
+import "crucible/catalog/v1/catalog.proto";
+
+service ResultsService {
+  // The run's current counters. Also the payload published to Redis on
+  // `run:{id}:progress`, so a live update and a fresh snapshot look alike.
+  rpc GetRunProgress(GetRunProgressRequest) returns (RunProgress);
+  // Per-model aggregates: pass rate, scores, latency percentiles, tokens, cost.
+  rpc GetRunSummary(GetRunSummaryRequest) returns (RunSummary);
+  // Per-sample results, paged.
+  rpc ListTaskResults(ListTaskResultsRequest) returns (ListTaskResultsResponse);
+}
+
+enum RunState {
+  RUN_STATE_UNSPECIFIED = 0;
+  RUN_STATE_RUNNING = 1;
+  RUN_STATE_COMPLETED = 2;
+  RUN_STATE_FAILED = 3;
+}
+
+// passed + failed = tasks that were scored; errored = tasks that never got
+// an answer to score (provider errors, timeouts, scorer errors).
+message Counts {
+  uint32 total = 1;
+  uint32 done = 2;
+  uint32 passed = 3;
+  uint32 failed = 4;
+  uint32 errored = 5;
+}
+
+message GetRunProgressRequest {
+  crucible.catalog.v1.Caller caller = 1;
+  string run_id = 2;
+}
+
+message RunProgress {
+  string run_id = 1;
+  RunState state = 2;
+  Counts counts = 3;
+  repeated ModelProgress models = 4;
+  // Results recorded per second over the last 30 seconds.
+  double throughput_per_sec = 5;
+  // Absent when unknown (no recent throughput) or when the run is over.
+  optional uint64 eta_ms = 6;
+  string failure_reason = 7;
+  int64 updated_at_ms = 8;
+}
+
+message ModelProgress {
+  string provider_model_id = 1;
+  string display_name = 2;
+  Counts counts = 3;
+}
+
+message GetRunSummaryRequest {
+  crucible.catalog.v1.Caller caller = 1;
+  string run_id = 2;
+}
+
+message RunSummary {
+  RunProgress progress = 1;
+  repeated ModelSummary models = 2;
+  uint64 cost_micros = 3;
+}
+
+message ModelSummary {
+  string provider_model_id = 1;
+  crucible.catalog.v1.Provider provider = 2;
+  string model_name = 3;
+  string display_name = 4;
+  Counts counts = 5;
+  // passed / (passed + failed); absent until something is scored.
+  optional double pass_rate = 6;
+  optional double mean_score = 7;
+  // Over scored tasks (the ones that got an answer).
+  optional uint32 latency_p50_ms = 8;
+  optional uint32 latency_p95_ms = 9;
+  uint64 input_tokens = 10;
+  uint64 output_tokens = 11;
+  // Tokens times the prices fixed when the run was created.
+  uint64 cost_micros = 12;
+  repeated ErrorCount errors = 13;
+}
+
+message ErrorCount {
+  string kind = 1;
+  uint32 count = 2;
+}
+
+enum OutcomeFilter {
+  OUTCOME_FILTER_ALL = 0;
+  OUTCOME_FILTER_PASSED = 1;
+  OUTCOME_FILTER_FAILED = 2;
+  OUTCOME_FILTER_ERRORED = 3;
+}
+
+message ListTaskResultsRequest {
+  crucible.catalog.v1.Caller caller = 1;
+  string run_id = 2;
+  crucible.catalog.v1.PageRequest page = 3;
+  // Empty for every model.
+  string provider_model_id = 4;
+  OutcomeFilter outcome = 5;
+}
+
+message ListTaskResultsResponse {
+  repeated TaskResult results = 1;
+  string next_cursor = 2;
+}
+
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  OUTCOME_PASSED = 1;
+  OUTCOME_FAILED = 2;
+  OUTCOME_ERRORED = 3;
+}
+
+message TaskResult {
+  string task_id = 1;
+  string provider_model_id = 2;
+  string sample_id = 3;
+  uint32 sample_ordinal = 4;
+  string prompt = 5;
+  optional string expected = 6;
+  Outcome outcome = 7;
+  // Set when the model answered (passed or failed).
+  optional string output = 8;
+  optional double score = 9;
+  string score_detail = 10;
+  optional uint32 latency_ms = 11;
+  uint32 input_tokens = 12;
+  uint32 output_tokens = 13;
+  // Set when errored.
+  string error_kind = 14;
+  string error_message = 15;
+  uint32 attempt = 16;
+  string worker_id = 17;
+  int64 finished_at_ms = 18;
+}

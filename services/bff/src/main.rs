@@ -1,0 +1,22 @@
+use std::time::Duration;
+
+use anyhow::Context;
+use bff::config::Config;
+use clap::Parser;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    crucible_common::telemetry::init("bff");
+    let cfg = Config::parse();
+
+    let state = bff::app::state(&cfg)?;
+    let app = bff::app::router(state, Duration::from_secs(cfg.request_timeout_secs), cfg.web_dir.as_deref());
+
+    let listener = tokio::net::TcpListener::bind(cfg.http_addr)
+        .await
+        .with_context(|| format!("binding {}", cfg.http_addr))?;
+    tracing::info!(addr = %cfg.http_addr, catalog = %cfg.catalog_url, "bff listening");
+    axum::serve(listener, app).with_graceful_shutdown(crucible_common::shutdown::signal()).await?;
+    tracing::info!("bff stopped");
+    Ok(())
+}

@@ -1,0 +1,98 @@
+syntax = "proto3";
+
+// Runs: an eval version executed against one or more models.
+//
+// Like the Catalog, the Orchestrator trusts the Caller the BFF forwards, so it
+// must only be reachable on the internal network.
+package crucible.orchestrator.v1;
+
+import "crucible/catalog/v1/catalog.proto";
+
+service OrchestratorService {
+  // Validates and records the run, then returns at once (status PENDING).
+  // Tasks are created and queued in the background.
+  rpc CreateRun(CreateRunRequest) returns (Run);
+  rpc GetRun(GetRunRequest) returns (RunDetail);
+  rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
+}
+
+enum RunStatus {
+  RUN_STATUS_UNSPECIFIED = 0;
+  // Recorded; tasks not created yet.
+  RUN_STATUS_PENDING = 1;
+  // Creating one task per sample per model.
+  RUN_STATUS_EXPANDING = 2;
+  // Every task exists; waiting for results.
+  RUN_STATUS_RUNNING = 3;
+  // Every task finished (succeeded or failed).
+  RUN_STATUS_COMPLETED = 4;
+  // The run itself could not proceed, e.g. its dataset became unreadable.
+  RUN_STATUS_FAILED = 5;
+}
+
+message CreateRunRequest {
+  crucible.catalog.v1.Caller caller = 1;
+  string eval_id = 2;
+  // 0 = latest version.
+  uint32 eval_version = 3;
+  // 1..=10 distinct, enabled provider models.
+  repeated string provider_model_ids = 4;
+  // 0 = default (1024). At most 32768.
+  uint32 max_output_tokens = 5;
+}
+
+message Run {
+  string id = 1;
+  string owner_id = 2;
+  string eval_id = 3;
+  string eval_name = 4;
+  uint32 eval_version = 5;
+  string dataset_version_id = 6;
+  string dataset_name = 7;
+  RunStatus status = 8;
+  uint32 sample_count = 9;
+  uint32 model_count = 10;
+  // sample_count x model_count.
+  uint32 total_tasks = 11;
+  uint32 succeeded = 12;
+  uint32 failed = 13;
+  string failure_reason = 14;
+  int64 created_at_ms = 15;
+  // 0 while not yet set.
+  int64 started_at_ms = 16;
+  int64 finished_at_ms = 17;
+}
+
+message RunModel {
+  string provider_model_id = 1;
+  crucible.catalog.v1.Provider provider = 2;
+  string model_name = 3;
+  string display_name = 4;
+  uint32 total = 5;
+  uint32 succeeded = 6;
+  uint32 failed = 7;
+}
+
+message RunDetail {
+  Run run = 1;
+  // In the order they were requested.
+  repeated RunModel models = 2;
+}
+
+message GetRunRequest {
+  crucible.catalog.v1.Caller caller = 1;
+  string run_id = 2;
+}
+
+message ListRunsRequest {
+  crucible.catalog.v1.Caller caller = 1;
+  crucible.catalog.v1.PageRequest page = 2;
+  // Optional filter.
+  string eval_id = 3;
+}
+
+message ListRunsResponse {
+  // Newest first.
+  repeated Run runs = 1;
+  string next_cursor = 2;
+}

@@ -1,0 +1,11 @@
+{
+  "identities": [
+    {
+      "name": "crucible",
+      "credentials": [
+        { "accessKey": "crucible", "secretKey": "crucible-dev-secret" }
+      ],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

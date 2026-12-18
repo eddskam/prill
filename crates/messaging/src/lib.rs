@@ -1,0 +1,179 @@
+//! Kafka plumbing shared by the Orchestrator, Workers and Results service: client settings,
+//! topic setup, and a small protobuf envelope (payload plus `ce-type` and
+//! `ce-specversion` headers, after CloudEvents' binary mode).
+//!
+//! Delivery is at-least-once everywhere: producers wait for every in-sync
+//! replica (`acks=all`, idempotent), and consumers store an offset only after
+//! the message has been fully handled.
+
+use std::time::Duration;
+
+use rdkafka::Message as _;
+use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
+use rdkafka::client::DefaultClientContext;
+use rdkafka::config::ClientConfig;
+use rdkafka::consumer::StreamConsumer;
+use rdkafka::error::{KafkaError, RDKafkaErrorCode};
+use rdkafka::message::{BorrowedMessage, Header, Headers, OwnedHeaders};
+use rdkafka::producer::{DeliveryFuture, FutureProducer, FutureRecord};
+
+pub use rdkafka;
+
+/// Topic carrying `EvalTask`s, keyed by task id.
+pub const TASKS_TOPIC: &str = "eval.tasks";
+/// Topic carrying `EvalResult`s, keyed by run id.
+pub const RESULTS_TOPIC: &str = "eval.results";
+/// Topic carrying `RunEvent`s (run lifecycle), keyed by run id.
+pub const RUNS_TOPIC: &str = "eval.runs";
+/// Partitions per topic: the ceiling on how many workers share the load.
+pub const DEFAULT_PARTITIONS: i32 = 12;
+
+pub const EVAL_TASK_TYPE: &str = "crucible.events.v1.EvalTask";
+pub const EVAL_RESULT_TYPE: &str = "crucible.events.v1.EvalResult";
+pub const RUN_EVENT_TYPE: &str = "crucible.events.v1.RunEvent";
+
+const TYPE_HEADER: &str = "ce-type";
+const VERSION_HEADER: &str = "ce-specversion";
+const SCHEMA_VERSION: &str = "1";
+
+/// Topic names, overridable so tests (or tenants) can use their own.
+#[derive(Debug, Clone)]
+pub struct Topics {
+    pub tasks: String,
+    pub results: String,
+    pub runs: String,
+}
+
+impl Default for Topics {
+    fn default() -> Self {
+        Topics { tasks: TASKS_TOPIC.into(), results: RESULTS_TOPIC.into(), runs: RUNS_TOPIC.into() }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Kafka(#[from] KafkaError),
+    #[error("delivery was cancelled (producer shut down)")]
+    Cancelled,
+    #[error("message has type {found:?}, expected {expected:?}")]
+    WrongType { expected: &'static str, found: Option<String> },
+    #[error("unsupported schema version {0:?}")]
+    WrongVersion(Option<String>),
+    #[error("empty payload")]
+    EmptyPayload,
+    #[error("payload does not decode: {0}")]
+    Decode(#[from] prost::DecodeError),
+    #[error("topic setup failed for {topic}: {code}")]
+    TopicSetup { topic: String, code: RDKafkaErrorCode },
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// A producer that won't lose or duplicate within a session: idempotent,
+/// waits for all in-sync replicas, and retries internally.
+pub fn producer(brokers: &str, client_id: &str) -> Result<FutureProducer> {
+    Ok(ClientConfig::new()
+        .set("bootstrap.servers", brokers)
+        .set("client.id", client_id)
+        .set("enable.idempotence", "true")
+        .set("acks", "all")
+        .set("compression.type", "lz4")
+        .set("linger.ms", "5")
+        .set("message.timeout.ms", "30000")
+        .create()?)
+}
+
+/// A consumer whose offsets advance only when the caller stores them
+/// (`enable.auto.offset.store=false`); stored offsets are committed in the
+/// background every second.
+pub fn consumer(brokers: &str, group: &str, client_id: &str) -> Result<StreamConsumer> {
+    Ok(ClientConfig::new()
+        .set("bootstrap.servers", brokers)
+        .set("group.id", group)
+        .set("client.id", client_id)
+        .set("enable.auto.commit", "true")
+        .set("auto.commit.interval.ms", "1000")
+        .set("enable.auto.offset.store", "false")
+        .set("auto.offset.reset", "earliest")
+        .set("session.timeout.ms", "10000")
+        .set("partition.assignment.strategy", "cooperative-sticky")
+        .create()?)
+}
+
+/// Creates the topics if they don't exist. Retries while the broker is still
+/// starting, up to `wait`.
+pub async fn ensure_topics(brokers: &str, topics: &[&str], partitions: i32, wait: Duration) -> Result<()> {
+    let admin: AdminClient<DefaultClientContext> =
+        ClientConfig::new().set("bootstrap.servers", brokers).create()?;
+    let new: Vec<NewTopic<'_>> =
+        topics.iter().map(|t| NewTopic::new(t, partitions, TopicReplication::Fixed(1))).collect();
+    let opts = AdminOptions::new().operation_timeout(Some(Duration::from_secs(10)));
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        match admin.create_topics(new.iter(), &opts).await {
+            Ok(results) => {
+                for r in results {
+                    match r {
+                        Ok(_) | Err((_, RDKafkaErrorCode::TopicAlreadyExists)) => {}
+                        Err((topic, code)) => return Err(Error::TopicSetup { topic, code }),
+                    }
+                }
+                return Ok(());
+            }
+            Err(e) if tokio::time::Instant::now() < deadline => {
+                tracing::info!(error = %e, "kafka not ready yet; retrying topic setup");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Serialises `event` and enqueues it. The returned future resolves once
+/// the broker has acknowledged it (or delivery definitively failed).
+pub fn publish<M: prost::Message>(
+    producer: &FutureProducer,
+    topic: &str,
+    key: &str,
+    event_type: &'static str,
+    event: &M,
+) -> Result<DeliveryFuture> {
+    let payload = event.encode_to_vec();
+    let headers = OwnedHeaders::new()
+        .insert(Header { key: TYPE_HEADER, value: Some(event_type) })
+        .insert(Header { key: VERSION_HEADER, value: Some(SCHEMA_VERSION) });
+    let record = FutureRecord::to(topic).key(key).payload(&payload).headers(headers);
+    producer.send_result(record).map_err(|(e, _)| Error::Kafka(e))
+}
+
+/// Waits for a [`publish`] to be acknowledged.
+pub async fn delivered(fut: DeliveryFuture) -> Result<()> {
+    match fut.await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err((e, _))) => Err(Error::Kafka(e)),
+        Err(_) => Err(Error::Cancelled),
+    }
+}
+
+/// Decodes a message, checking its type and schema version headers first.
+pub fn decode<M: prost::Message + Default>(msg: &BorrowedMessage<'_>, expected: &'static str) -> Result<M> {
+    let header = |name: &str| {
+        msg.headers().and_then(|h| {
+            h.iter()
+                .find(|x| x.key == name)
+                .and_then(|x| x.value)
+                .map(|v| String::from_utf8_lossy(v).into_owned())
+        })
+    };
+    let found = header(TYPE_HEADER);
+    if found.as_deref() != Some(expected) {
+        return Err(Error::WrongType { expected, found });
+    }
+    let version = header(VERSION_HEADER);
+    if version.as_deref() != Some(SCHEMA_VERSION) {
+        return Err(Error::WrongVersion(version));
+    }
+    let payload = msg.payload().ok_or(Error::EmptyPayload)?;
+    Ok(M::decode(payload)?)
+}

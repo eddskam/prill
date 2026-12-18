@@ -1,0 +1,52 @@
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+
+import { API_BASE } from "@/api/client";
+import { keys } from "@/api/queries";
+import type { RunProgress } from "@/api/types";
+
+export type Connection = "connecting" | "live" | "reconnecting" | "ended" | "failed";
+
+/** Whether `next` should replace `seen`: counts never go down, and a final state is final. */
+export function supersedes(next: RunProgress, seen: RunProgress | undefined) {
+  if (!seen) return true;
+  if (seen.state !== "running") return false;
+  return (
+    next.state !== "running" || next.counts.done > seen.counts.done || next.counts.total > seen.counts.total
+  );
+}
+
+/**
+ * Follows a run's progress over Server-Sent Events. Each snapshot goes into
+ * the query cache, so every component showing this run's progress reads the
+ * same value. On `end` the stream is closed (otherwise `EventSource` would
+ * reconnect forever) and the run's other data is refetched once, final.
+ */
+export function useRunProgress(runId: string) {
+  const qc = useQueryClient();
+  const [connection, setConnection] = useState<Connection>("connecting");
+
+  useEffect(() => {
+    const es = new EventSource(`${API_BASE}/runs/${runId}/events`);
+    es.addEventListener("progress", (e) => {
+      const next = JSON.parse((e as MessageEvent<string>).data) as RunProgress;
+      qc.setQueryData<RunProgress>(keys.progress(runId), (seen) => (supersedes(next, seen) ? next : seen));
+      setConnection("live");
+    });
+    es.addEventListener("end", () => {
+      es.close();
+      setConnection("ended");
+      void qc.invalidateQueries({ queryKey: keys.run(runId) });
+      void qc.invalidateQueries({ queryKey: keys.runs, exact: false });
+    });
+    es.onerror = () => {
+      // CLOSED: the server refused the stream (e.g. 404); otherwise the
+      // browser is already retrying.
+      setConnection(es.readyState === EventSource.CLOSED ? "failed" : "reconnecting");
+    };
+    return () => es.close();
+  }, [runId, qc]);
+
+  const { data } = useQuery<RunProgress>({ queryKey: keys.progress(runId), queryFn: skipToken });
+  return { progress: data, connection };
+}

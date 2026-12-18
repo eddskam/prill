@@ -1,0 +1,118 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO eval_versions\n             (id, eval_id, version, dataset_version_id, prompt_template, scorer_type, scorer_config)\n           VALUES ($1, $2, $3, $4, $5, $6, $7)\n           RETURNING id, eval_id, version, dataset_version_id, prompt_template,\n                     scorer_type, scorer_config, created_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "eval_versions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "eval_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "eval_versions",
+            "name": "eval_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "eval_versions",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "dataset_version_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "eval_versions",
+            "name": "dataset_version_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "prompt_template",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "eval_versions",
+            "name": "prompt_template"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "scorer_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "eval_versions",
+            "name": "scorer_type"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "scorer_config",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "eval_versions",
+            "name": "scorer_config"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "eval_versions",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Uuid",
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "81d723221b161a124010cd5d65f42295b4e585963da1fd17dda7edcf2012e05c"
+}

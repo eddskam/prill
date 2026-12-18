@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO run_models (run_id, provider_model_id, position, provider, model_name, display_name,\n                                      price_in_micros_per_mtok, price_out_micros_per_mtok, total)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n               ON CONFLICT (run_id, provider_model_id) DO UPDATE SET\n                 position = EXCLUDED.position, provider = EXCLUDED.provider, model_name = EXCLUDED.model_name,\n                 display_name = EXCLUDED.display_name,\n                 price_in_micros_per_mtok = EXCLUDED.price_in_micros_per_mtok,\n                 price_out_micros_per_mtok = EXCLUDED.price_out_micros_per_mtok,\n                 total = EXCLUDED.total",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int2",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "442f326fa34401da0b9a268876f905e8c1e25dbd2a48235f001e757e39603932"
+}

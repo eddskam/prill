@@ -1,0 +1,16 @@
+[package]
+name = "crucible-messaging"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+prost = "0.14.6"
+rdkafka = { version = "0.40.0", features = ["cmake-build", "tokio"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["time"] }
+tracing = "0.1.44"

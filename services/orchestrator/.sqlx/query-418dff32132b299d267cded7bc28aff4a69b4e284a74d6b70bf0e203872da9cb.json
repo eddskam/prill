@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE runs SET\n             total_tasks = expanded_samples * model_count,\n             status = CASE WHEN succeeded + failed >= expanded_samples * model_count\n                           THEN 'completed' ELSE 'running' END,\n             started_at = now(),\n             finished_at = CASE WHEN succeeded + failed >= expanded_samples * model_count\n                                THEN now() END,\n             updated_at = now()\n           WHERE id = $1 AND status = 'expanding'\n           RETURNING status",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "418dff32132b299d267cded7bc28aff4a69b4e284a74d6b70bf0e203872da9cb"
+}

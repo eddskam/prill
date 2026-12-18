@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE runs SET status = 'failed', failure_reason = $2, finished_at = now(), updated_at = now()\n           WHERE id = $1 AND status IN ('pending', 'expanding', 'running')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e296e01d8a5c01bc56c30d0225e8a47c25052edb60e3c33c4ba0306109c798a9"
+}

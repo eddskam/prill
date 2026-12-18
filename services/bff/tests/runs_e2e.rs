@@ -1,0 +1,341 @@
+//! The whole system in one process: BFF, Catalog, Orchestrator, Results,
+//! two Workers and the mock LLM, on a real Postgres, Redpanda and Redis. A
+//! run is created over REST, watched live over SSE by many viewers at once,
+//! and its results read back.
+
+use std::time::Duration;
+
+use crucible_testkit::{TestCatalog, TestPostgres, TestRedis, TestRedpanda, arithmetic_jsonl, eventually};
+use mock_llm::Behaviour;
+use reqwest::multipart::{Form, Part};
+use reqwest::{Client, StatusCode};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+async fn listener() -> (tokio::net::TcpListener, String) {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    (l, addr)
+}
+
+/// A minimal Server-Sent Events reader over a streaming response.
+struct EventStream {
+    resp: reqwest::Response,
+    buf: String,
+}
+
+impl EventStream {
+    async fn open(http: &Client, url: &str) -> Self {
+        let resp = http.get(url).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()["content-type"], "text/event-stream");
+        EventStream { resp, buf: String::new() }
+    }
+
+    /// The next `(event, data)`, skipping keep-alive comments; `None` once
+    /// the server closes the stream.
+    async fn next(&mut self) -> Option<(String, Value)> {
+        loop {
+            if let Some(end) = self.buf.find("\n\n") {
+                let block: String = self.buf.drain(..end + 2).collect();
+                let field = |name: &str| {
+                    block.lines().find_map(|l| l.strip_prefix(name)).map(|v| v.trim_start().to_owned())
+                };
+                if let Some(data) = field("data:") {
+                    return Some((field("event:").unwrap_or_default(), serde_json::from_str(&data).unwrap()));
+                }
+                continue;
+            }
+            match tokio::time::timeout(Duration::from_secs(30), self.resp.chunk()).await {
+                Ok(Ok(Some(bytes))) => self.buf.push_str(std::str::from_utf8(&bytes).unwrap()),
+                Ok(Ok(None)) => return None,
+                Ok(Err(e)) => panic!("stream error: {e}"),
+                Err(_) => panic!("no event for 30 s"),
+            }
+        }
+    }
+
+    /// Everything left, until the server closes the stream.
+    async fn rest(mut self) -> Vec<(String, Value)> {
+        let mut events = Vec::new();
+        while let Some(e) = self.next().await {
+            events.push(e);
+        }
+        events
+    }
+}
+
+async fn redis_subscribers(redis: &redis::Client, channel: &str) -> i64 {
+    let mut conn = redis.get_multiplexed_async_connection().await.unwrap();
+    let (_, n): (String, i64) =
+        redis::cmd("PUBSUB").arg("NUMSUB").arg(channel).query_async(&mut conn).await.unwrap();
+    n
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_is_watched_live_and_its_results_read_back() {
+    let (pg, kafka, redis) = tokio::join!(TestPostgres::start(), TestRedpanda::start(), TestRedis::start());
+    let catalog = TestCatalog::start(&pg.url("postgres")).await;
+    let shutdown = CancellationToken::new();
+
+    // Mock LLM: always right, so every result is predictable.
+    let (l, mock_addr) = listener().await;
+    let behaviour = Behaviour {
+        accuracy: 1.0,
+        min_latency: Duration::from_millis(20),
+        max_latency: Duration::from_millis(60),
+        error_rate: 0.0,
+    };
+    tokio::spawn(async move { axum::serve(l, mock_llm::router(behaviour)).await.unwrap() });
+
+    // Orchestrator.
+    let pool = orchestrator::server::connect(&pg.create_database("orchestrator").await, 5).await.unwrap();
+    orchestrator::server::MIGRATOR.run(&pool).await.unwrap();
+    let (l, orch_addr) = listener().await;
+    let mut settings = orchestrator::config::Settings::new(&catalog.url, &kafka.brokers);
+    settings.poll_interval = Duration::from_millis(200);
+    settings.expand_page = 4;
+    let orch = tokio::spawn(orchestrator::server::run(l, pool, settings, shutdown.clone()));
+
+    // Results.
+    let pool = results::server::connect(&pg.create_database("results").await, 5).await.unwrap();
+    results::server::MIGRATOR.run(&pool).await.unwrap();
+    let (l, results_addr) = listener().await;
+    let mut settings = results::config::Settings::new(&kafka.brokers, &redis.url);
+    settings.publish_interval = Duration::from_millis(100);
+    let results_server = tokio::spawn(results::server::run(l, pool, settings, shutdown.clone()));
+
+    // BFF.
+    let cfg = bff::config::Config {
+        http_addr: "127.0.0.1:0".parse().unwrap(),
+        catalog_url: catalog.url.clone(),
+        orchestrator_url: format!("http://{orch_addr}"),
+        results_url: format!("http://{results_addr}"),
+        redis_url: redis.url.clone(),
+        jwt_secret: "test-secret-test-secret-test-secret".into(),
+        jwt_ttl_secs: 3600,
+        cookie_secure: false,
+        max_upload_bytes: 1024 * 1024,
+        request_timeout_secs: 30,
+        web_dir: None,
+    };
+    let app = bff::app::router(bff::app::state(&cfg).unwrap(), Duration::from_secs(30), None);
+    let (l, bff_addr) = listener().await;
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let api = |path: &str| format!("http://{bff_addr}/api/v1{path}");
+
+    // Two mock models; the second one costs money.
+    let (admin, _) = catalog.admin().await;
+    let free = catalog.mock_model(&admin, "mock-free").await;
+    let paid = catalog.mock_model(&admin, "mock-paid").await;
+    catalog
+        .client()
+        .update_provider_model(crucible_proto::catalog::v1::UpdateProviderModelRequest {
+            caller: Some(admin.clone()),
+            id: paid.id.clone(),
+            price_in_micros_per_mtok: Some(3_000_000),
+            price_out_micros_per_mtok: Some(15_000_000),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // A member signs up and sets up an eval over REST.
+    let session = || Client::builder().cookie_store(true).build().unwrap();
+    let register = |http: Client, email: &'static str| {
+        let url = api("/auth/register");
+        async move {
+            let res = http
+                .post(url)
+                .json(&json!({"email": email, "password": "password123"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::CREATED);
+        }
+    };
+    let http = session();
+    register(http.clone(), "e2e@example.com").await;
+    let form = Form::new()
+        .text("name", "arithmetic")
+        .part("file", Part::bytes(arithmetic_jsonl(10)).file_name("arithmetic.jsonl"));
+    let dv: Value = http.post(api("/datasets")).multipart(form).send().await.unwrap().json().await.unwrap();
+    let eval: Value = http
+        .post(api("/evals"))
+        .json(&json!({
+            "name": "arithmetic",
+            "dataset_version_id": dv["id"],
+            "prompt_template": "Q: {{input}}",
+            "scorer": {"type": "exact_match", "config": {}},
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    // Bad requests are rejected with the usual error shape.
+    let res = http
+        .post(api("/runs"))
+        .json(&json!({"eval_id": eval["eval_id"], "model_ids": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(res.json::<Value>().await.unwrap()["error"]["code"], "invalid_argument");
+
+    // Create the run. No Workers yet, so it waits.
+    let res = http
+        .post(api("/runs"))
+        .json(&json!({"eval_id": eval["eval_id"], "model_ids": [free.id, paid.id], "max_output_tokens": 64}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let run: Value = res.json().await.unwrap();
+    assert_eq!((run["status"].as_str(), run["total_tasks"].as_u64()), (Some("pending"), Some(20)));
+    let run_id = run["id"].as_str().unwrap().to_owned();
+    let channel = crucible_common::progress::channel(&run_id);
+
+    // Before anything is recorded, summary and results are empty, not 404.
+    let summary: Value =
+        http.get(api(&format!("/runs/{run_id}/summary"))).send().await.unwrap().json().await.unwrap();
+    assert_eq!(summary["progress"]["counts"]["done"], 0);
+    let page: Value =
+        http.get(api(&format!("/runs/{run_id}/results"))).send().await.unwrap().json().await.unwrap();
+    assert_eq!(page["items"], json!([]));
+
+    // Twenty viewers. Each gets the current snapshot straight away...
+    let mut viewers = Vec::new();
+    for _ in 0..20 {
+        let mut stream = EventStream::open(&http, &api(&format!("/runs/{run_id}/events"))).await;
+        let (event, first) = stream.next().await.unwrap();
+        assert_eq!((event.as_str(), first["state"].as_str()), ("progress", Some("running")));
+        assert_eq!(first["counts"]["done"], 0);
+        viewers.push(stream);
+    }
+    // ...and they share a single Redis subscription.
+    let redis_client = redis::Client::open(redis.url.as_str()).unwrap();
+    eventually(Duration::from_secs(10), "the hub to subscribe", || {
+        let (c, ch) = (redis_client.clone(), channel.clone());
+        async move { (redis_subscribers(&c, &ch).await == 1).then_some(()) }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(redis_subscribers(&redis_client, &channel).await, 1, "one subscription for 20 viewers");
+
+    // Start the Workers; every viewer follows the run to the end.
+    let workers: Vec<_> = (0..2)
+        .map(|_| {
+            let mut s = worker::config::Settings::new(&kafka.brokers, format!("http://{mock_addr}"));
+            s.concurrency = 2;
+            tokio::spawn(worker::worker::run(s, shutdown.clone()))
+        })
+        .collect();
+    let streams = futures::future::join_all(viewers.into_iter().map(EventStream::rest)).await;
+    for events in &streams {
+        let (last_event, last) = events.last().expect("events");
+        assert_eq!((last_event.as_str(), last), ("end", &json!({"state": "completed"})));
+        let progress: Vec<&Value> = events.iter().filter(|(e, _)| e == "progress").map(|(_, d)| d).collect();
+        // Each update is newer: more done, or the same count reaching its final state.
+        let seen: Vec<(u64, &str)> = progress
+            .iter()
+            .map(|p| (p["counts"]["done"].as_u64().unwrap(), p["state"].as_str().unwrap()))
+            .collect();
+        assert!(
+            seen.windows(2)
+                .all(|w| w[0].0 < w[1].0 || (w[0].0 == w[1].0 && w[0].1 == "running" && w[1].1 != "running")),
+            "{seen:?}"
+        );
+        let final_snapshot = progress.last().unwrap();
+        assert_eq!(final_snapshot["state"], "completed");
+        assert_eq!(
+            final_snapshot["counts"],
+            json!({"total": 20, "done": 20, "passed": 20, "failed": 0, "errored": 0})
+        );
+        assert!(final_snapshot.get("eta_seconds").is_none());
+    }
+    eventually(Duration::from_secs(10), "the hub to unsubscribe", || {
+        let (c, ch) = (redis_client.clone(), channel.clone());
+        async move { (redis_subscribers(&c, &ch).await == 0).then_some(()) }
+    })
+    .await;
+
+    // A viewer arriving after the end gets the final snapshot and `end`.
+    let late = EventStream::open(&http, &api(&format!("/runs/{run_id}/events"))).await.rest().await;
+    let names: Vec<&str> = late.iter().map(|(e, _)| e.as_str()).collect();
+    assert_eq!(names, ["progress", "end"]);
+
+    // Strangers can't watch, read the summary or the results.
+    let stranger = session();
+    register(stranger.clone(), "stranger@example.com").await;
+    for path in ["events", "summary", "results"] {
+        let res = stranger.get(api(&format!("/runs/{run_id}/{path}"))).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let res = http.get(api("/runs/not-a-uuid/events")).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Per-model summary.
+    let summary: Value =
+        http.get(api(&format!("/runs/{run_id}/summary"))).send().await.unwrap().json().await.unwrap();
+    let models = summary["models"].as_array().unwrap();
+    assert_eq!(models.len(), 2);
+    for (m, name) in models.iter().zip(["mock-free", "mock-paid"]) {
+        assert_eq!((m["model_name"].as_str(), m["provider"].as_str()), (Some(name), Some("mock")));
+        assert_eq!(m["counts"]["passed"], 10);
+        assert_eq!((m["pass_rate"].as_f64(), m["mean_score"].as_f64()), (Some(1.0), Some(1.0)));
+        let (p50, p95) = (m["latency_p50_ms"].as_u64().unwrap(), m["latency_p95_ms"].as_u64().unwrap());
+        assert!((15..1000).contains(&p50) && p50 <= p95, "p50 {p50} p95 {p95}");
+        assert!(m["input_tokens"].as_u64().unwrap() > 0);
+    }
+    assert_eq!(models[0]["cost_micros"], 0);
+    let paid_cost = |m: &Value| {
+        (m["input_tokens"].as_u64().unwrap() * 3_000_000 + m["output_tokens"].as_u64().unwrap() * 15_000_000)
+            / 1_000_000
+    };
+    assert_eq!(models[1]["cost_micros"].as_u64(), Some(paid_cost(&models[1])));
+    assert_eq!(summary["cost_micros"], models[1]["cost_micros"]);
+
+    // Per-sample results, paged in dataset order.
+    let mut rows = Vec::new();
+    let mut url = api(&format!("/runs/{run_id}/results?limit=7"));
+    loop {
+        let page: Value = http.get(&url).send().await.unwrap().json().await.unwrap();
+        rows.extend(page["items"].as_array().unwrap().clone());
+        match page["next_cursor"].as_str() {
+            Some(c) => url = api(&format!("/runs/{run_id}/results?limit=7&cursor={c}")),
+            None => break,
+        }
+    }
+    assert_eq!(rows.len(), 20);
+    assert_eq!(rows[0]["prompt"], "Q: What is 0 + 0?", "the rendered prompt");
+    assert_eq!((rows[3]["expected"].as_str(), rows[3]["output"].as_str()), (Some("2"), Some("2")));
+    assert!(rows.iter().all(|r| r["outcome"] == "passed" && r.get("error").is_none()));
+    let only_paid: Value = http
+        .get(api(&format!("/runs/{run_id}/results?model_id={}&limit=100", paid.id)))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(only_paid["items"].as_array().unwrap().len(), 10);
+    let res = http.get(api(&format!("/runs/{run_id}/results?outcome=bogus"))).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // The Orchestrator agrees, and readiness covers every backend.
+    let detail: Value = http.get(api(&format!("/runs/{run_id}"))).send().await.unwrap().json().await.unwrap();
+    assert_eq!((detail["status"].as_str(), detail["succeeded"].as_u64()), (Some("completed"), Some(20)));
+    let ready: Value =
+        http.get(format!("http://{bff_addr}/readyz")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(ready, json!({"status": "ok", "catalog": true, "orchestrator": true, "results": true}));
+
+    shutdown.cancel();
+    orch.await.unwrap().unwrap();
+    results_server.await.unwrap().unwrap();
+    for w in workers {
+        w.await.unwrap().unwrap();
+    }
+}

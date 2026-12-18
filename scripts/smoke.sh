@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# End-to-end smoke test of the REST API against locally running services
+# (`make up`, then `make dev` in another terminal). Needs curl and jq.
+set -euo pipefail
+
+BASE="${BASE:-http://127.0.0.1:8000/api/v1}"
+ADMIN_EMAIL="${ADMIN_EMAIL:-admin@crucible.local}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-change-me-admin}"
+DATASET="$(dirname "$0")/../examples/datasets/arithmetic.jsonl"
+EMAIL="smoke-$(date +%s)@example.com"
+JAR="$(mktemp)"
+trap 'rm -f "$JAR"' EXIT
+
+step() { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
+# curl wrapper: fails on HTTP errors and prints the JSON error body.
+call() {
+  local out status
+  out=$(curl -sS -w '\n%{http_code}' -b "$JAR" -c "$JAR" "$@")
+  status=${out##*$'\n'}
+  out=${out%$'\n'*}
+  if [[ $status -ge 400 ]]; then
+    echo "HTTP $status: $out" >&2
+    exit 1
+  fi
+  echo "$out"
+}
+
+step "readiness"
+curl -sS "${BASE%/api/v1}/readyz" | jq -c .
+
+step "admin login, list provider models (mock model is seeded)"
+ADMIN_TOKEN=$(curl -sS -X POST "$BASE/auth/login" -H 'content-type: application/json' \
+  -d "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}" | jq -r .access_token)
+curl -sS "$BASE/provider-models" -H "authorization: Bearer $ADMIN_TOKEN" \
+  | jq -r '.[] | "  \(.provider)/\(.model_name)  rpm=\(.rpm_limit)"'
+
+step "register $EMAIL (session cookie)"
+call -X POST "$BASE/auth/register" -H 'content-type: application/json' \
+  -d "{\"email\":\"$EMAIL\",\"password\":\"password123\"}" | jq -c '.user'
+
+step "upload dataset (streamed through the BFF to the Catalog)"
+V1=$(call -X POST "$BASE/datasets" -F name=arithmetic -F 'description=Basic arithmetic' -F "file=@$DATASET")
+echo "$V1" | jq -c '{version, sample_count, sha256: .sha256[0:12]}'
+DATASET_ID=$(echo "$V1" | jq -r .dataset_id)
+DV1=$(echo "$V1" | jq -r .id)
+
+step "upload a second version"
+call -X POST "$BASE/datasets/$DATASET_ID/versions" -F "file=@$DATASET" | jq -c '{version, sample_count}'
+
+step "first page of samples"
+call "$BASE/dataset-versions/$DV1/samples?limit=3" | jq -c '{inputs: [.items[].input[0:30]], next_cursor}'
+
+step "create eval (exact match) and a v2 (regex)"
+EV=$(call -X POST "$BASE/evals" -H 'content-type: application/json' -d "{
+  \"name\": \"arithmetic-exact\",
+  \"dataset_version_id\": \"$DV1\",
+  \"prompt_template\": \"{{input}}\",
+  \"scorer\": {\"type\": \"exact_match\", \"config\": {\"trim_whitespace\": true}}
+}")
+EVAL_ID=$(echo "$EV" | jq -r .eval_id)
+echo "$EV" | jq -c '{version, scorer}'
+call -X POST "$BASE/evals/$EVAL_ID/versions" -H 'content-type: application/json' -d "{
+  \"dataset_version_id\": \"$DV1\",
+  \"prompt_template\": \"Answer with digits only. {{input}}\",
+  \"scorer\": {\"type\": \"regex\", \"config\": {\"pattern\": \"^[0-9]+$\"}}
+}" | jq -c '{version, scorer}'
+
+step "eval snapshot (what the Orchestrator will pin a run to)"
+call "$BASE/evals/$EVAL_ID/snapshot" | jq -c '{eval: .eval.name, version: .eval_version.version, dataset: .dataset_name, samples: .dataset_version.sample_count}'
+
+step "admin adds a second mock model, with a price (so the run compares two models and costs something)"
+curl -sS -o /dev/null -X POST "$BASE/provider-models" -H "authorization: Bearer $ADMIN_TOKEN" \
+  -H 'content-type: application/json' -d '{
+  "provider": "mock", "model_name": "mock-sloppy", "display_name": "Mock Sloppy",
+  "rpm_limit": 600000, "tpm_limit": 100000000, "price_in_micros_per_mtok": 0, "price_out_micros_per_mtok": 0
+}'   # 409 on later runs: it already exists, which is fine
+SLOPPY_ID=$(call "$BASE/provider-models" | jq -r '.[] | select(.model_name == "mock-sloppy") | .id')
+call -X PATCH "$BASE/provider-models/$SLOPPY_ID" -H "authorization: Bearer $ADMIN_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"price_in_micros_per_mtok": 3000000, "price_out_micros_per_mtok": 15000000}' >/dev/null
+MODEL_IDS=$(call "$BASE/provider-models" | jq -c '[.[] | select(.provider == "mock" and .enabled) | .id]')
+call "$BASE/provider-models" | jq -r '.[] | select(.provider == "mock") | "  \(.display_name): $\(.price_in_micros_per_mtok / 1e6) in / $\(.price_out_micros_per_mtok / 1e6) out per MTok"'
+
+step "run eval v1 (exact match) against both mock models"
+RUN=$(call -X POST "$BASE/runs" -H 'content-type: application/json' \
+  -d "{\"eval_id\": \"$EVAL_ID\", \"eval_version\": 1, \"model_ids\": $MODEL_IDS}")
+RUN_ID=$(echo "$RUN" | jq -r .id)
+echo "$RUN" | jq -c '{id, status, total_tasks}'
+
+step "follow it live over SSE: Workers -> eval.results -> Results -> Redis -> BFF -> this terminal"
+# The stream closes by itself after the run's final `end` event.
+EVENTS=$(curl -sSN --max-time 90 -b "$JAR" "$BASE/runs/$RUN_ID/events")
+echo "$EVENTS" | sed -n 's/^data: //p' | jq -rc 'select(.counts) | "  \(.state)  \(.counts.done)/\(.counts.total) done  \(.throughput_per_sec)/s" + (if .eta_seconds then "  ~\(.eta_seconds)s left" else "" end)'
+echo "$EVENTS" | grep -q '^event: end' || { echo "the stream ended without an end event" >&2; exit 1; }
+STATUS=$(call "$BASE/runs/$RUN_ID" | jq -r .status)
+[[ $STATUS == completed ]] || { echo "run did not complete (status: $STATUS)" >&2; exit 1; }
+
+step "summary per model (from the Results service)"
+call "$BASE/runs/$RUN_ID/summary" | jq -r '
+  .models[] | "  \(.display_name): \(.counts.passed) passed, \(.counts.failed) failed, \(.counts.errored) errored" +
+  "  pass rate \(.pass_rate * 100 | floor)%  p50 \(.latency_p50_ms)ms  p95 \(.latency_p95_ms)ms" +
+  "  tokens \(.input_tokens)/\(.output_tokens)  cost $\(.cost_usd)"'
+
+step "per-sample results: the failures"
+call "$BASE/runs/$RUN_ID/results?outcome=failed&limit=3" | jq -r '.items[] | "  #\(.sample_ordinal) \(.prompt[0:40])...  expected \(.expected)  got \(.output)"'
+call "$BASE/runs?eval_id=$EVAL_ID" | jq -c '{runs: [.items[] | {status, total_tasks}]}'
+
+step "errors use one JSON shape"
+curl -sS -b "$JAR" "$BASE/datasets/00000000-0000-7000-8000-000000000000" | jq -c .
+
+printf '\n\033[1;32mSmoke test passed.\033[0m\n'

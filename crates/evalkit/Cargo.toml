@@ -1,0 +1,22 @@
+[package]
+name = "crucible-evalkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# No remote or file `$ref` resolution: user-supplied schemas must not make
+# the Catalog or Workers fetch URLs or read files (and with it off, no TLS
+# stack is pulled in).
+jsonschema = { version = "0.66.0", default-features = false, features = ["idna"] }
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+uuid = { version = "1.29.3", features = ["serde"] }
+
+[dev-dependencies]
+uuid = { version = "1.29.3", features = ["v7"] }

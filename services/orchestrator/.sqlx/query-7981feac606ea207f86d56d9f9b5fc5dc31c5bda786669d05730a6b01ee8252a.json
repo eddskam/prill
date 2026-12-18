@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE run_models SET succeeded = succeeded + $3, failed = failed + $4\n           WHERE run_id = $1 AND provider_model_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7981feac606ea207f86d56d9f9b5fc5dc31c5bda786669d05730a6b01ee8252a"
+}

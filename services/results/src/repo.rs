@@ -1,0 +1,378 @@
+//! Database access. Every query is checked against the schema at compile
+//! time (`sqlx::query!`); the metadata lives in `.sqlx/`.
+
+use chrono::{DateTime, Utc};
+use sqlx::{PgExecutor, PgPool};
+use uuid::Uuid;
+
+// ---------- writes (from Kafka) ----------
+
+pub struct StartedRun<'a> {
+    pub run_id: Uuid,
+    pub owner_id: Uuid,
+    pub eval_id: Uuid,
+    pub eval_name: &'a str,
+    pub eval_version: i32,
+    pub dataset_name: &'a str,
+    pub total_tasks: i32,
+    pub created_at: DateTime<Utc>,
+    pub models: Vec<StartedModel<'a>>,
+}
+
+pub struct StartedModel<'a> {
+    pub provider_model_id: Uuid,
+    pub provider: &'a str,
+    pub model_name: &'a str,
+    pub display_name: &'a str,
+    pub price_in_micros_per_mtok: i64,
+    pub price_out_micros_per_mtok: i64,
+}
+
+/// Fills in a run's details. Idempotent: replaying the event rewrites the
+/// same values, and counters (which results own) are never touched.
+pub async fn apply_run_started(pool: &PgPool, r: &StartedRun<'_>) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query!(
+        r#"INSERT INTO runs (id, owner_id, eval_id, eval_name, eval_version, dataset_name, total_tasks, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (id) DO UPDATE SET
+             owner_id = EXCLUDED.owner_id, eval_id = EXCLUDED.eval_id, eval_name = EXCLUDED.eval_name,
+             eval_version = EXCLUDED.eval_version, dataset_name = EXCLUDED.dataset_name,
+             total_tasks = EXCLUDED.total_tasks, created_at = EXCLUDED.created_at, updated_at = now()"#,
+        r.run_id,
+        r.owner_id,
+        r.eval_id,
+        r.eval_name,
+        r.eval_version,
+        r.dataset_name,
+        r.total_tasks,
+        r.created_at,
+    )
+    .execute(&mut *tx)
+    .await?;
+    let per_model = if r.models.is_empty() { 0 } else { r.total_tasks / r.models.len() as i32 };
+    for (position, m) in r.models.iter().enumerate() {
+        sqlx::query!(
+            r#"INSERT INTO run_models (run_id, provider_model_id, position, provider, model_name, display_name,
+                                      price_in_micros_per_mtok, price_out_micros_per_mtok, total)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+               ON CONFLICT (run_id, provider_model_id) DO UPDATE SET
+                 position = EXCLUDED.position, provider = EXCLUDED.provider, model_name = EXCLUDED.model_name,
+                 display_name = EXCLUDED.display_name,
+                 price_in_micros_per_mtok = EXCLUDED.price_in_micros_per_mtok,
+                 price_out_micros_per_mtok = EXCLUDED.price_out_micros_per_mtok,
+                 total = EXCLUDED.total"#,
+            r.run_id,
+            m.provider_model_id,
+            position as i16,
+            m.provider,
+            m.model_name,
+            m.display_name,
+            m.price_in_micros_per_mtok,
+            m.price_out_micros_per_mtok,
+            per_model,
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
+}
+
+pub async fn apply_run_finished(
+    pool: &PgPool,
+    run_id: Uuid,
+    state: &str,
+    failure_reason: Option<&str>,
+    total_tasks: i32,
+    finished_at: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        r#"INSERT INTO runs (id, state, failure_reason, total_tasks, finished_at)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (id) DO UPDATE SET
+             state = EXCLUDED.state, failure_reason = EXCLUDED.failure_reason,
+             total_tasks = EXCLUDED.total_tasks, finished_at = EXCLUDED.finished_at, updated_at = now()"#,
+        run_id,
+        state,
+        failure_reason,
+        total_tasks,
+        finished_at,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub struct NewResult<'a> {
+    pub task_id: Uuid,
+    pub run_id: Uuid,
+    pub provider_model_id: Uuid,
+    pub sample_id: Uuid,
+    pub sample_ordinal: i32,
+    pub attempt: i32,
+    pub worker_id: &'a str,
+    pub prompt: &'a str,
+    pub expected: Option<&'a str>,
+    /// "passed", "failed" or "errored".
+    pub outcome: &'static str,
+    pub output: Option<&'a str>,
+    pub score: Option<f64>,
+    pub score_detail: &'a str,
+    pub latency_ms: Option<i32>,
+    pub input_tokens: i32,
+    pub output_tokens: i32,
+    pub provider_calls: i32,
+    pub error_kind: Option<&'a str>,
+    pub error_message: Option<&'a str>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// Records a task's result and bumps its model's counters, once. Returns
+/// `false` for a task that already has a result (a redelivery, or a later
+/// attempt): nothing changes.
+pub async fn record_result(pool: &PgPool, r: &NewResult<'_>) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    // The run and model may not be known yet (RunStarted still on its way).
+    sqlx::query!("INSERT INTO runs (id) VALUES ($1) ON CONFLICT DO NOTHING", r.run_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query!(
+        "INSERT INTO run_models (run_id, provider_model_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        r.run_id,
+        r.provider_model_id
+    )
+    .execute(&mut *tx)
+    .await?;
+    let inserted = sqlx::query_scalar!(
+        r#"INSERT INTO task_results (task_id, run_id, provider_model_id, sample_id, sample_ordinal, attempt,
+                                    worker_id, prompt, expected, outcome, output, score, score_detail,
+                                    latency_ms, input_tokens, output_tokens, provider_calls, error_kind,
+                                    error_message, finished_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+           ON CONFLICT (task_id) DO NOTHING
+           RETURNING task_id"#,
+        r.task_id,
+        r.run_id,
+        r.provider_model_id,
+        r.sample_id,
+        r.sample_ordinal,
+        r.attempt,
+        r.worker_id,
+        r.prompt,
+        r.expected,
+        r.outcome,
+        r.output,
+        r.score,
+        r.score_detail,
+        r.latency_ms,
+        r.input_tokens,
+        r.output_tokens,
+        r.provider_calls,
+        r.error_kind,
+        r.error_message,
+        r.finished_at,
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .is_some();
+    if !inserted {
+        return Ok(false);
+    }
+    let (passed, failed, errored) = match r.outcome {
+        "passed" => (1, 0, 0),
+        "failed" => (0, 1, 0),
+        _ => (0, 0, 1),
+    };
+    sqlx::query!(
+        r#"UPDATE run_models SET
+             passed = passed + $3, failed = failed + $4, errored = errored + $5,
+             score_sum = score_sum + $6, input_tokens = input_tokens + $7, output_tokens = output_tokens + $8
+           WHERE run_id = $1 AND provider_model_id = $2"#,
+        r.run_id,
+        r.provider_model_id,
+        passed,
+        failed,
+        errored,
+        r.score.unwrap_or(0.0),
+        i64::from(r.input_tokens),
+        i64::from(r.output_tokens),
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!("UPDATE runs SET updated_at = now() WHERE id = $1", r.run_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+// ---------- reads ----------
+
+#[derive(Debug, Clone)]
+pub struct RunRow {
+    pub id: Uuid,
+    pub owner_id: Option<Uuid>,
+    pub total_tasks: i32,
+    pub state: String,
+    pub failure_reason: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `owner = None` means no owner restriction (admin access). A run whose
+/// owner isn't known yet is visible to admins only.
+pub async fn get_run(db: impl PgExecutor<'_>, id: Uuid, owner: Option<Uuid>) -> sqlx::Result<Option<RunRow>> {
+    sqlx::query_as!(
+        RunRow,
+        r#"SELECT id, owner_id, total_tasks, state, failure_reason, updated_at FROM runs
+           WHERE id = $1 AND ($2::uuid IS NULL OR owner_id = $2)"#,
+        id,
+        owner
+    )
+    .fetch_optional(db)
+    .await
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelRow {
+    pub provider_model_id: Uuid,
+    pub provider: Option<String>,
+    pub model_name: Option<String>,
+    pub display_name: Option<String>,
+    pub price_in_micros_per_mtok: i64,
+    pub price_out_micros_per_mtok: i64,
+    pub total: i32,
+    pub passed: i32,
+    pub failed: i32,
+    pub errored: i32,
+    pub score_sum: f64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+}
+
+pub async fn run_models(db: impl PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Vec<ModelRow>> {
+    sqlx::query_as!(
+        ModelRow,
+        r#"SELECT provider_model_id, provider, model_name, display_name, price_in_micros_per_mtok,
+                  price_out_micros_per_mtok, total, passed, failed, errored, score_sum, input_tokens, output_tokens
+           FROM run_models WHERE run_id = $1
+           ORDER BY position NULLS LAST, provider_model_id"#,
+        run_id
+    )
+    .fetch_all(db)
+    .await
+}
+
+pub struct Throughput {
+    /// Results recorded in the last 30 seconds.
+    pub recent: i64,
+    /// When the run's first result was recorded.
+    pub first: Option<DateTime<Utc>>,
+}
+
+pub async fn throughput(db: impl PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Throughput> {
+    let row = sqlx::query!(
+        r#"SELECT
+             (SELECT count(*) FROM task_results
+              WHERE run_id = $1 AND recorded_at > now() - interval '30 seconds') AS "recent!",
+             (SELECT min(recorded_at) FROM task_results WHERE run_id = $1) AS first"#,
+        run_id
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(Throughput { recent: row.recent, first: row.first })
+}
+
+pub struct LatencyRow {
+    pub provider_model_id: Uuid,
+    pub p50: Option<i32>,
+    pub p95: Option<i32>,
+}
+
+/// Exact percentiles over the tasks that got an answer, per model.
+pub async fn latency_percentiles(db: impl PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Vec<LatencyRow>> {
+    sqlx::query_as!(
+        LatencyRow,
+        r#"SELECT provider_model_id,
+                  percentile_disc(0.5) WITHIN GROUP (ORDER BY latency_ms) AS p50,
+                  percentile_disc(0.95) WITHIN GROUP (ORDER BY latency_ms) AS p95
+           FROM task_results
+           WHERE run_id = $1 AND outcome <> 'errored' AND latency_ms IS NOT NULL
+           GROUP BY provider_model_id"#,
+        run_id
+    )
+    .fetch_all(db)
+    .await
+}
+
+pub struct ErrorRow {
+    pub provider_model_id: Uuid,
+    pub kind: String,
+    pub count: i64,
+}
+
+pub async fn error_counts(db: impl PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Vec<ErrorRow>> {
+    sqlx::query_as!(
+        ErrorRow,
+        r#"SELECT provider_model_id, coalesce(error_kind, 'unknown') AS "kind!", count(*) AS "count!"
+           FROM task_results
+           WHERE run_id = $1 AND outcome = 'errored'
+           GROUP BY provider_model_id, error_kind
+           ORDER BY provider_model_id, count(*) DESC"#,
+        run_id
+    )
+    .fetch_all(db)
+    .await
+}
+
+#[derive(Debug, Clone)]
+pub struct ResultRow {
+    pub task_id: Uuid,
+    pub provider_model_id: Uuid,
+    pub sample_id: Uuid,
+    pub sample_ordinal: i32,
+    pub attempt: i32,
+    pub worker_id: String,
+    pub prompt: String,
+    pub expected: Option<String>,
+    pub outcome: String,
+    pub output: Option<String>,
+    pub score: Option<f64>,
+    pub score_detail: String,
+    pub latency_ms: Option<i32>,
+    pub input_tokens: i32,
+    pub output_tokens: i32,
+    pub error_kind: Option<String>,
+    pub error_message: Option<String>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// One page of results in dataset order, after the `(ordinal, model)` key.
+pub async fn list_results(
+    db: impl PgExecutor<'_>,
+    run_id: Uuid,
+    model: Option<Uuid>,
+    outcome: Option<&str>,
+    after: Option<(i32, Uuid)>,
+    limit: i64,
+) -> sqlx::Result<Vec<ResultRow>> {
+    let (after_ordinal, after_model) = after.unzip();
+    sqlx::query_as!(
+        ResultRow,
+        r#"SELECT task_id, provider_model_id, sample_id, sample_ordinal, attempt, worker_id, prompt, expected,
+                  outcome, output, score, score_detail, latency_ms, input_tokens, output_tokens, error_kind,
+                  error_message, finished_at
+           FROM task_results
+           WHERE run_id = $1
+             AND ($2::uuid IS NULL OR provider_model_id = $2)
+             AND ($3::text IS NULL OR outcome = $3)
+             AND ($4::int4 IS NULL OR (sample_ordinal, provider_model_id) > ($4, $5))
+           ORDER BY sample_ordinal, provider_model_id
+           LIMIT $6"#,
+        run_id,
+        model,
+        outcome,
+        after_ordinal,
+        after_model,
+        limit
+    )
+    .fetch_all(db)
+    .await
+}

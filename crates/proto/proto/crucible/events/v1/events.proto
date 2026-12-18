@@ -1,0 +1,157 @@
+syntax = "proto3";
+
+// Messages that travel over Kafka. Every message carries headers naming its
+// type ("ce-type") and schema version ("ce-specversion"), so consumers can
+// reject what they don't understand instead of misreading it.
+package crucible.events.v1;
+
+import "crucible/catalog/v1/catalog.proto";
+
+// Topic `eval.tasks`, keyed by task_id so tasks spread over all partitions.
+//
+// Self-contained: a worker needs nothing else to run and score it. The prompt
+// is rendered when the run is expanded, so a run is reproducible even if the
+// eval or dataset changes later.
+message EvalTask {
+  string task_id = 1;
+  string run_id = 2;
+  // Starts at 1. Redelivery of the same attempt is possible (at-least-once).
+  uint32 attempt = 3;
+  string sample_id = 4;
+  uint32 sample_ordinal = 5;
+  TargetModel model = 6;
+  string prompt = 7;
+  optional string expected = 8;
+  ScorerSpec scorer = 9;
+  uint32 max_output_tokens = 10;
+  int64 created_at_ms = 11;
+}
+
+message TargetModel {
+  string provider_model_id = 1;
+  crucible.catalog.v1.Provider provider = 2;
+  // The provider's own model id, e.g. "claude-opus-5-5" or "mock-echo".
+  string model_name = 3;
+}
+
+message ScorerSpec {
+  crucible.catalog.v1.ScorerType type = 1;
+  // Normalised config as stored by the Catalog (defaults filled in).
+  string config_json = 2;
+}
+
+// Topic `eval.results`, keyed by run_id so one run's results stay in order.
+message EvalResult {
+  string task_id = 1;
+  string run_id = 2;
+  uint32 attempt = 3;
+  string provider_model_id = 4;
+  string sample_id = 5;
+  string worker_id = 6;
+  int64 started_at_ms = 7;
+  int64 finished_at_ms = 8;
+  oneof outcome {
+    TaskSuccess success = 9;
+    TaskFailure failure = 10;
+  }
+  // Copied from the task, so the Results service can show each sample
+  // without reading the dataset: exactly what the model was sent.
+  string prompt = 11;
+  optional string expected = 12;
+  uint32 sample_ordinal = 13;
+}
+
+message TaskSuccess {
+  string output = 1;
+  Score score = 2;
+  Usage usage = 3;
+  // Time spent in the provider call(s), including in-worker retries.
+  uint32 latency_ms = 4;
+  // Provider calls made, including retries.
+  uint32 provider_calls = 5;
+}
+
+message Score {
+  // 0.0..=1.0. Deterministic scorers produce 0 or 1.
+  double value = 1;
+  bool passed = 2;
+  // Short human-readable reason, e.g. "expected \"56\", got \"54\"".
+  string detail = 3;
+}
+
+message Usage {
+  uint32 input_tokens = 1;
+  uint32 output_tokens = 2;
+}
+
+enum FailureKind {
+  FAILURE_KIND_UNSPECIFIED = 0;
+  // The provider kept failing (5xx, connection errors) after retries.
+  FAILURE_KIND_PROVIDER_ERROR = 1;
+  // The provider kept answering 429 after retries.
+  FAILURE_KIND_RATE_LIMITED = 2;
+  FAILURE_KIND_TIMEOUT = 3;
+  // The provider rejected the request (4xx), or the task can't be run.
+  FAILURE_KIND_INVALID_REQUEST = 4;
+  // The scorer couldn't run (for example a config it doesn't support).
+  FAILURE_KIND_SCORER_ERROR = 5;
+}
+
+message TaskFailure {
+  FailureKind kind = 1;
+  string message = 2;
+  uint32 provider_calls = 3;
+}
+
+// Topic `eval.runs`, keyed by run_id: a run's lifecycle, published by the
+// Orchestrator through its outbox. It carries what other services need to
+// know about a run, so they never have to call the Orchestrator.
+//
+// Kafka doesn't order messages across topics: a consumer may see a run's
+// results before its RunStarted.
+message RunEvent {
+  string run_id = 1;
+  int64 occurred_at_ms = 2;
+  oneof event {
+    RunStarted started = 3;
+    RunFinished finished = 4;
+  }
+}
+
+// Published when the run is created. Everything in it is fixed for the
+// run's lifetime, including prices: editing a model's price later doesn't
+// change what an existing run cost.
+message RunStarted {
+  string owner_id = 1;
+  string eval_id = 2;
+  string eval_name = 3;
+  uint32 eval_version = 4;
+  string dataset_name = 5;
+  uint32 total_tasks = 6;
+  // In the order the run was requested.
+  repeated RunModelInfo models = 7;
+  int64 created_at_ms = 8;
+}
+
+message RunModelInfo {
+  string provider_model_id = 1;
+  crucible.catalog.v1.Provider provider = 2;
+  string model_name = 3;
+  string display_name = 4;
+  // Micro-USD per million tokens, as configured when the run was created.
+  uint64 price_in_micros_per_mtok = 5;
+  uint64 price_out_micros_per_mtok = 6;
+}
+
+enum RunOutcome {
+  RUN_OUTCOME_UNSPECIFIED = 0;
+  RUN_OUTCOME_COMPLETED = 1;
+  RUN_OUTCOME_FAILED = 2;
+}
+
+// Published once, when the run reaches a final state.
+message RunFinished {
+  RunOutcome outcome = 1;
+  string failure_reason = 2;
+  uint32 total_tasks = 3;
+}

@@ -1,0 +1,385 @@
+//! Orchestrator integration tests: a real Postgres (Catalog and Orchestrator
+//! databases), a real Catalog, and, where Kafka matters, a real Redpanda.
+//! A test stands in for the Workers by reading tasks and writing results.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crucible_messaging::rdkafka::consumer::{Consumer, StreamConsumer};
+use crucible_proto::catalog::v1 as cat;
+use crucible_proto::events::v1 as ev;
+use crucible_proto::orchestrator::v1 as pb;
+use crucible_proto::orchestrator::v1::orchestrator_service_client::OrchestratorServiceClient;
+use crucible_proto::orchestrator::v1::orchestrator_service_server::OrchestratorService;
+use crucible_testkit::{TestCatalog, TestPostgres, TestRedpanda, arithmetic_jsonl, eventually};
+use orchestrator::config::Settings;
+use orchestrator::expander::Expander;
+use orchestrator::repo;
+use orchestrator::service::OrchestratorGrpc;
+use sqlx::PgPool;
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+use tonic::{Code, Request};
+
+async fn orchestrator_db(pg: &TestPostgres) -> PgPool {
+    let url = pg.create_database("orchestrator").await;
+    let pool = orchestrator::server::connect(&url, 5).await.unwrap();
+    orchestrator::server::MIGRATOR.run(&pool).await.unwrap();
+    pool
+}
+
+async fn count_tasks(pool: &PgPool, run_id: &str, status: Option<&str>) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM tasks WHERE run_id = $1::uuid AND ($2::text IS NULL OR status = $2)",
+    )
+    .bind(run_id)
+    .bind(status)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+fn create_run(caller: &cat::Caller, eval_id: &str, models: &[&cat::ProviderModel]) -> pb::CreateRunRequest {
+    pb::CreateRunRequest {
+        caller: Some(caller.clone()),
+        eval_id: eval_id.into(),
+        eval_version: 0,
+        provider_model_ids: models.iter().map(|m| m.id.clone()).collect(),
+        max_output_tokens: 0,
+    }
+}
+
+async fn next_task(consumer: &StreamConsumer) -> Option<ev::EvalTask> {
+    let msg = tokio::time::timeout(Duration::from_secs(2), consumer.recv()).await.ok()?.unwrap();
+    Some(crucible_messaging::decode(&msg, crucible_messaging::EVAL_TASK_TYPE).unwrap())
+}
+
+fn result(task: &ev::EvalTask, outcome: ev::eval_result::Outcome) -> ev::EvalResult {
+    ev::EvalResult {
+        task_id: task.task_id.clone(),
+        run_id: task.run_id.clone(),
+        attempt: task.attempt,
+        provider_model_id: task.model.as_ref().unwrap().provider_model_id.clone(),
+        sample_id: task.sample_id.clone(),
+        worker_id: "test".into(),
+        started_at_ms: 0,
+        finished_at_ms: 0,
+        outcome: Some(outcome),
+        prompt: task.prompt.clone(),
+        expected: task.expected.clone(),
+        sample_ordinal: task.sample_ordinal,
+    }
+}
+
+fn success() -> ev::eval_result::Outcome {
+    ev::eval_result::Outcome::Success(ev::TaskSuccess::default())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tasks_flow_through_kafka_and_each_result_counts_once() {
+    let (pg, kafka) = tokio::join!(TestPostgres::start(), TestRedpanda::start());
+    let catalog = TestCatalog::start(&pg.url("postgres")).await;
+    let pool = orchestrator_db(&pg).await;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut settings = Settings::new(&catalog.url, &kafka.brokers);
+    settings.poll_interval = Duration::from_millis(200);
+    settings.expand_page = 3; // 7 samples -> 3 pages
+    let shutdown = CancellationToken::new();
+    let server = tokio::spawn(orchestrator::server::run(listener, pool.clone(), settings, shutdown.clone()));
+    let mut client = OrchestratorServiceClient::connect(format!("http://{addr}")).await.unwrap();
+
+    let owner = catalog.member("owner@example.com").await;
+    let (admin, _) = catalog.admin().await;
+    let (m1, m2) = (catalog.mock_model(&admin, "mock-a").await, catalog.mock_model(&admin, "mock-b").await);
+    let dataset = catalog.upload(&owner, "arithmetic", &arithmetic_jsonl(7)).await;
+    let eval = catalog
+        .eval(&owner, &dataset.id, "Q: {{input}} [{{metadata.i}}]", cat::ScorerType::ExactMatch, "")
+        .await;
+
+    let set_price = |model: &cat::ProviderModel, price_in: u64| {
+        let req = cat::UpdateProviderModelRequest {
+            caller: Some(admin.clone()),
+            id: model.id.clone(),
+            price_in_micros_per_mtok: Some(price_in),
+            price_out_micros_per_mtok: Some(price_in * 5),
+            ..Default::default()
+        };
+        let mut c = catalog.client();
+        async move { c.update_provider_model(req).await.unwrap() }
+    };
+    set_price(&m2, 3_000_000).await;
+
+    // Watch the run lifecycle topic from the start.
+    let run_events = crucible_messaging::consumer(&kafka.brokers, "test-run-events", "test").unwrap();
+    run_events.subscribe(&[crucible_messaging::RUNS_TOPIC]).unwrap();
+
+    let run = client.create_run(create_run(&owner, &eval.eval_id, &[&m1, &m2])).await.unwrap().into_inner();
+    // Repricing after creation doesn't change this run.
+    set_price(&m2, 9_000_000).await;
+    assert_eq!(run.status, pb::RunStatus::Pending as i32);
+    assert_eq!((run.sample_count, run.model_count, run.total_tasks), (7, 2, 14));
+
+    // Stand in for the Workers: read every task.
+    let consumer = crucible_messaging::consumer(&kafka.brokers, "test-workers", "test").unwrap();
+    consumer.subscribe(&[crucible_messaging::TASKS_TOPIC]).unwrap();
+    let mut tasks: HashMap<String, ev::EvalTask> = HashMap::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while tasks.len() < 14 && tokio::time::Instant::now() < deadline {
+        if let Some(t) = next_task(&consumer).await {
+            assert!(tasks.insert(t.task_id.clone(), t).is_none(), "a task was published twice");
+        }
+    }
+    assert_eq!(tasks.len(), 14, "one task per sample per model");
+    assert!(next_task(&consumer).await.is_none(), "no extra tasks");
+
+    // Tasks are self-contained: rendered prompt, expected answer, scorer.
+    let pairs: HashSet<_> = tasks
+        .values()
+        .map(|t| (t.sample_id.clone(), t.model.as_ref().unwrap().provider_model_id.clone()))
+        .collect();
+    assert_eq!(pairs.len(), 14);
+    let t3 = tasks.values().find(|t| t.sample_ordinal == 3).unwrap();
+    assert_eq!(t3.prompt, "Q: What is 3 + 3? [3]");
+    assert_eq!(t3.expected.as_deref(), Some("6"));
+    assert_eq!(t3.max_output_tokens, 1024);
+    let scorer = t3.scorer.as_ref().unwrap();
+    assert_eq!(scorer.r#type, cat::ScorerType::ExactMatch as i32);
+    assert!(scorer.config_json.contains("case_sensitive"));
+    let model = t3.model.as_ref().unwrap();
+    assert_eq!(model.provider, cat::Provider::Mock as i32);
+    assert!(["mock-a", "mock-b"].contains(&model.model_name.as_str()));
+    assert_eq!(count_tasks(&pool, &run.id, Some("queued")).await, 14, "acknowledged tasks are marked queued");
+
+    // Results: one failure, then a success for the same task (a redelivery
+    // with a different outcome must not count twice), and three plain
+    // duplicates. Only the first result per task counts.
+    let producer = crucible_messaging::producer(&kafka.brokers, "test").unwrap();
+    let mut ordered: Vec<&ev::EvalTask> = tasks.values().collect();
+    ordered.sort_by_key(|t| t.task_id.clone());
+    let failed = ev::eval_result::Outcome::Failure(ev::TaskFailure {
+        kind: ev::FailureKind::Timeout as i32,
+        message: "provider timed out".into(),
+        provider_calls: 3,
+    });
+    let mut events = vec![result(ordered[0], failed)];
+    events.extend(ordered.iter().map(|t| result(t, success())));
+    events.extend(ordered[1..4].iter().map(|t| result(t, success())));
+    for e in &events {
+        let sent = crucible_messaging::publish(
+            &producer,
+            crucible_messaging::RESULTS_TOPIC,
+            &e.run_id,
+            crucible_messaging::EVAL_RESULT_TYPE,
+            e,
+        )
+        .unwrap();
+        crucible_messaging::delivered(sent).await.unwrap();
+    }
+
+    let detail = eventually(Duration::from_secs(30), "the run to complete", || {
+        let mut client = client.clone();
+        let req = pb::GetRunRequest { caller: Some(owner.clone()), run_id: run.id.clone() };
+        async move {
+            let d = client.get_run(req).await.unwrap().into_inner();
+            (d.run.as_ref().unwrap().status == pb::RunStatus::Completed as i32).then_some(d)
+        }
+    })
+    .await;
+    let r = detail.run.unwrap();
+    assert_eq!((r.succeeded, r.failed, r.total_tasks), (13, 1, 14));
+    assert!(r.started_at_ms > 0 && r.finished_at_ms >= r.started_at_ms);
+    assert_eq!(detail.models.len(), 2);
+    assert_eq!(detail.models[0].display_name, "mock-a", "models keep the requested order");
+    assert!(detail.models.iter().all(|m| m.total == 7));
+    assert_eq!(detail.models.iter().map(|m| m.succeeded + m.failed).sum::<u32>(), 14);
+    let kind: String = sqlx::query_scalar("SELECT error_kind FROM tasks WHERE id = $1::uuid")
+        .bind(&ordered[0].task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kind, "timeout");
+
+    // The run's lifecycle went out on eval.runs: RunStarted (models in
+    // order, prices as at creation), then RunFinished.
+    let mut lifecycle = Vec::new();
+    while lifecycle.len() < 2 {
+        let msg = tokio::time::timeout(Duration::from_secs(20), run_events.recv())
+            .await
+            .expect("run events")
+            .unwrap();
+        let e: ev::RunEvent = crucible_messaging::decode(&msg, crucible_messaging::RUN_EVENT_TYPE).unwrap();
+        assert_eq!(e.run_id, run.id);
+        lifecycle.push(e.event.unwrap());
+    }
+    let ev::run_event::Event::Started(started) = &lifecycle[0] else {
+        panic!("RunStarted first: {lifecycle:?}")
+    };
+    assert_eq!((started.total_tasks, started.owner_id.as_str()), (14, owner.user_id.as_str()));
+    let names: Vec<&str> = started.models.iter().map(|m| m.model_name.as_str()).collect();
+    assert_eq!(names, ["mock-a", "mock-b"]);
+    assert_eq!(started.models[1].price_in_micros_per_mtok, 3_000_000, "the price when the run was created");
+    assert_eq!(started.models[1].price_out_micros_per_mtok, 15_000_000);
+    let ev::run_event::Event::Finished(finished) = &lifecycle[1] else {
+        panic!("then RunFinished: {lifecycle:?}")
+    };
+    assert_eq!((finished.outcome, finished.total_tasks), (ev::RunOutcome::Completed as i32, 14));
+
+    // Runs are private to their owner; admins see all.
+    let other = catalog.member("other@example.com").await;
+    let err = client
+        .get_run(pb::GetRunRequest { caller: Some(other.clone()), run_id: run.id.clone() })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::NotFound);
+    let list = |caller: cat::Caller| {
+        let mut client = client.clone();
+        async move {
+            client
+                .list_runs(pb::ListRunsRequest { caller: Some(caller), page: None, eval_id: String::new() })
+                .await
+                .unwrap()
+                .into_inner()
+                .runs
+                .len()
+        }
+    };
+    assert_eq!((list(owner).await, list(other).await, list(admin).await), (1, 0, 1));
+
+    shutdown.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupted_expansion_resumes_without_duplicates() {
+    let pg = TestPostgres::start().await;
+    let catalog = TestCatalog::start(&pg.url("postgres")).await;
+    let pool = orchestrator_db(&pg).await;
+    let svc = OrchestratorGrpc::new(pool.clone(), catalog.client(), Arc::new(Notify::new()));
+
+    let owner = catalog.member("owner@example.com").await;
+    let (admin, _) = catalog.admin().await;
+    let (m1, m2) = (catalog.mock_model(&admin, "mock-a").await, catalog.mock_model(&admin, "mock-b").await);
+    let dataset = catalog.upload(&owner, "arithmetic", &arithmetic_jsonl(7)).await;
+    let eval = catalog.eval(&owner, &dataset.id, "{{input}}", cat::ScorerType::ExactMatch, "").await;
+    let run = svc
+        .create_run(Request::new(create_run(&owner, &eval.eval_id, &[&m1, &m2])))
+        .await
+        .unwrap()
+        .into_inner();
+    let run_id = run.id.parse().unwrap();
+
+    let expander = |max_pages| Expander {
+        pool: pool.clone(),
+        catalog: catalog.client(),
+        page_size: 3,
+        poll_interval: Duration::from_millis(100),
+        wakeup: Arc::new(Notify::new()),
+        relay_wakeup: Arc::new(Notify::new()),
+        max_pages,
+    };
+    let token = CancellationToken::new();
+
+    // Expand one page, then stop as if the process had crashed.
+    let claimed = repo::claim_run_to_expand(&pool).await.unwrap().expect("run to expand");
+    expander(Some(1)).expand(claimed, &token).await.unwrap();
+    let half = repo::get_run(&pool, run_id, None).await.unwrap().unwrap();
+    assert_eq!(half.status, "expanding");
+    assert_eq!(half.expanded_samples, 3);
+    assert!(half.expansion_cursor.is_some());
+    assert_eq!(count_tasks(&pool, &run.id, None).await, 6);
+
+    // After a restart the same run is claimed again and finished from the cursor.
+    let claimed = repo::claim_run_to_expand(&pool).await.unwrap().expect("half-expanded run");
+    assert_eq!(claimed.id, run_id);
+    expander(None).expand(claimed, &token).await.unwrap();
+    let done = repo::get_run(&pool, run_id, None).await.unwrap().unwrap();
+    assert_eq!((done.status.as_str(), done.expanded_samples, done.total_tasks), ("running", 7, 14));
+    assert!(done.started_at.is_some());
+    assert_eq!(
+        count_tasks(&pool, &run.id, Some("pending")).await,
+        14,
+        "every task, once, waiting for the relay"
+    );
+    assert!(repo::claim_run_to_expand(&pool).await.unwrap().is_none(), "nothing left to expand");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_that_cannot_execute_are_refused_up_front() {
+    let pg = TestPostgres::start().await;
+    let catalog = TestCatalog::start(&pg.url("postgres")).await;
+    let pool = orchestrator_db(&pg).await;
+    let svc = OrchestratorGrpc::new(pool.clone(), catalog.client(), Arc::new(Notify::new()));
+
+    let owner = catalog.member("owner@example.com").await;
+    let (admin, _) = catalog.admin().await;
+    let mock = catalog.mock_model(&admin, "mock-a").await;
+    let dataset = catalog.upload(&owner, "arithmetic", &arithmetic_jsonl(3)).await;
+    let eval = catalog.eval(&owner, &dataset.id, "{{input}}", cat::ScorerType::ExactMatch, "").await;
+    let code = |req: pb::CreateRunRequest| {
+        let svc = svc.clone();
+        async move { svc.create_run(Request::new(req)).await.unwrap_err() }
+    };
+
+    // Same model twice.
+    let err = code(create_run(&owner, &eval.eval_id, &[&mock, &mock])).await;
+    assert_eq!(err.code(), Code::InvalidArgument);
+
+    // Someone else's eval.
+    let stranger = catalog.member("stranger@example.com").await;
+    assert_eq!(code(create_run(&stranger, &eval.eval_id, &[&mock])).await.code(), Code::NotFound);
+
+    // A real provider: no adapter yet.
+    let real = catalog
+        .client()
+        .create_provider_model(cat::CreateProviderModelRequest {
+            caller: Some(admin.clone()),
+            provider: cat::Provider::Anthropic as i32,
+            model_name: "claude-opus-5-5".into(),
+            display_name: "Claude Opus 5.5".into(),
+            rpm_limit: 50,
+            tpm_limit: 100_000,
+            price_in_micros_per_mtok: 4_000_000,
+            price_out_micros_per_mtok: 20_000_000,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let err = code(create_run(&owner, &eval.eval_id, &[&real])).await;
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert!(err.message().contains("only mock models"), "{}", err.message());
+
+    // A disabled model.
+    catalog
+        .client()
+        .update_provider_model(cat::UpdateProviderModelRequest {
+            caller: Some(admin.clone()),
+            id: mock.id.clone(),
+            enabled: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let err = code(create_run(&owner, &eval.eval_id, &[&mock])).await;
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert!(err.message().contains("disabled"), "{}", err.message());
+
+    // LLM-as-judge isn't runnable yet.
+    let judge = catalog.mock_model(&admin, "judge").await;
+    let judge_eval = catalog
+        .eval(
+            &owner,
+            &dataset.id,
+            "{{input}}",
+            cat::ScorerType::LlmJudge,
+            &format!(r#"{{"judge_provider_model_id":"{}","rubric":"Is it right?"}}"#, judge.id),
+        )
+        .await;
+    let err = code(create_run(&owner, &judge_eval.eval_id, &[&judge])).await;
+    assert_eq!(err.code(), Code::FailedPrecondition);
+
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM runs").fetch_one(&pool).await.unwrap();
+    assert_eq!(runs, 0, "refused runs leave nothing behind");
+}

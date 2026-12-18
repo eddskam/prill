@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n             (SELECT count(*) FROM task_results\n              WHERE run_id = $1 AND recorded_at > now() - interval '30 seconds') AS \"recent!\",\n             (SELECT min(recorded_at) FROM task_results WHERE run_id = $1) AS first",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "recent!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "first",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "e5cb0566dcebdcafdbf0736e2338feb98ad27d5679b6381a8f3ee82285167001"
+}
