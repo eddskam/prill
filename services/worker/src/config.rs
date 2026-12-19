@@ -1,11 +1,11 @@
 use std::time::Duration;
 
 use clap::Parser;
-use crucible_messaging::Topics;
+use prill_messaging::Topics;
 
 /// Worker configuration, from flags or environment variables.
 #[derive(Debug, Clone, Parser)]
-#[command(name = "worker", about = "Crucible Worker: runs eval tasks from Kafka")]
+#[command(name = "worker", about = "Prill Worker: runs eval tasks from Kafka")]
 pub struct Config {
     #[arg(long, env = "KAFKA_BROKERS", default_value = "localhost:29092")]
     pub kafka_brokers: String,
@@ -52,7 +52,7 @@ impl Settings {
         Settings {
             brokers: brokers.into(),
             topics: Topics::default(),
-            partitions: crucible_messaging::DEFAULT_PARTITIONS,
+            partitions: prill_messaging::DEFAULT_PARTITIONS,
             consumer_group: "workers".into(),
             worker_id: format!("worker-{}", &uuid::Uuid::now_v7().simple().to_string()[20..]),
             concurrency: 32,

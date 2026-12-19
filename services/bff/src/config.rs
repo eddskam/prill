@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use clap::Parser;
 
 #[derive(Debug, Clone, Parser)]
-#[command(name = "bff", about = "Crucible API gateway / backend-for-frontend (REST)")]
+#[command(name = "bff", about = "Prill API gateway / backend-for-frontend (REST)")]
 pub struct Config {
     #[arg(long, env = "BFF_HTTP_ADDR", default_value = "127.0.0.1:8000")]
     pub http_addr: SocketAddr,

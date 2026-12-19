@@ -6,10 +6,10 @@
 
 use std::time::Duration;
 
-use crucible_messaging::rdkafka::Message as _;
-use crucible_messaging::rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
-use crucible_messaging::rdkafka::message::BorrowedMessage;
-use crucible_proto::events::v1 as ev;
+use prill_messaging::rdkafka::Message as _;
+use prill_messaging::rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
+use prill_messaging::rdkafka::message::BorrowedMessage;
+use prill_proto::events::v1 as ev;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -52,8 +52,7 @@ impl ResultsConsumer {
     /// unusable). `false` only when shutting down mid-retry: the offset is
     /// then not stored and the result is replayed after restart.
     async fn handle(&self, m: &BorrowedMessage<'_>, shutdown: &CancellationToken) -> bool {
-        let result: ev::EvalResult = match crucible_messaging::decode(m, crucible_messaging::EVAL_RESULT_TYPE)
-        {
+        let result: ev::EvalResult = match prill_messaging::decode(m, prill_messaging::EVAL_RESULT_TYPE) {
             Ok(r) => r,
             Err(e) => {
                 // Poison message: skip it (a dead-letter topic comes later).

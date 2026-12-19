@@ -20,14 +20,14 @@ impl ResultsError {
     }
 }
 
-impl From<crucible_common::id::InvalidId> for ResultsError {
-    fn from(e: crucible_common::id::InvalidId) -> Self {
+impl From<prill_common::id::InvalidId> for ResultsError {
+    fn from(e: prill_common::id::InvalidId) -> Self {
         Self::InvalidArgument(e.to_string())
     }
 }
 
-impl From<crucible_common::cursor::InvalidCursor> for ResultsError {
-    fn from(e: crucible_common::cursor::InvalidCursor) -> Self {
+impl From<prill_common::cursor::InvalidCursor> for ResultsError {
+    fn from(e: prill_common::cursor::InvalidCursor) -> Self {
         Self::InvalidArgument(e.to_string())
     }
 }

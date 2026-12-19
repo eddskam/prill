@@ -4,7 +4,7 @@ use clap::{Args, Parser};
 
 /// Catalog service configuration, from flags or environment variables.
 #[derive(Debug, Clone, Parser)]
-#[command(name = "catalog", about = "Crucible Catalog service (gRPC)")]
+#[command(name = "catalog", about = "Prill Catalog service (gRPC)")]
 pub struct Config {
     #[arg(long, env = "CATALOG_GRPC_ADDR", default_value = "127.0.0.1:51051")]
     pub grpc_addr: SocketAddr,
@@ -34,7 +34,7 @@ pub struct Config {
 pub struct S3Config {
     #[arg(long = "s3-endpoint", env = "S3_ENDPOINT", default_value = "http://localhost:8333")]
     pub endpoint: String,
-    #[arg(long = "s3-bucket", env = "S3_BUCKET", default_value = "crucible-datasets")]
+    #[arg(long = "s3-bucket", env = "S3_BUCKET", default_value = "prill-datasets")]
     pub bucket: String,
     #[arg(long = "s3-region", env = "S3_REGION", default_value = "us-east-1")]
     pub region: String,

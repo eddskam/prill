@@ -6,17 +6,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crucible_messaging::rdkafka::consumer::{Consumer, StreamConsumer};
-use crucible_proto::catalog::v1 as cat;
-use crucible_proto::events::v1 as ev;
-use crucible_proto::orchestrator::v1 as pb;
-use crucible_proto::orchestrator::v1::orchestrator_service_client::OrchestratorServiceClient;
-use crucible_proto::orchestrator::v1::orchestrator_service_server::OrchestratorService;
-use crucible_testkit::{TestCatalog, TestPostgres, TestRedpanda, arithmetic_jsonl, eventually};
 use orchestrator::config::Settings;
 use orchestrator::expander::Expander;
 use orchestrator::repo;
 use orchestrator::service::OrchestratorGrpc;
+use prill_messaging::rdkafka::consumer::{Consumer, StreamConsumer};
+use prill_proto::catalog::v1 as cat;
+use prill_proto::events::v1 as ev;
+use prill_proto::orchestrator::v1 as pb;
+use prill_proto::orchestrator::v1::orchestrator_service_client::OrchestratorServiceClient;
+use prill_proto::orchestrator::v1::orchestrator_service_server::OrchestratorService;
+use prill_testkit::{TestCatalog, TestPostgres, TestRedpanda, arithmetic_jsonl, eventually};
 use sqlx::PgPool;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -52,7 +52,7 @@ fn create_run(caller: &cat::Caller, eval_id: &str, models: &[&cat::ProviderModel
 
 async fn next_task(consumer: &StreamConsumer) -> Option<ev::EvalTask> {
     let msg = tokio::time::timeout(Duration::from_secs(2), consumer.recv()).await.ok()?.unwrap();
-    Some(crucible_messaging::decode(&msg, crucible_messaging::EVAL_TASK_TYPE).unwrap())
+    Some(prill_messaging::decode(&msg, prill_messaging::EVAL_TASK_TYPE).unwrap())
 }
 
 fn result(task: &ev::EvalTask, outcome: ev::eval_result::Outcome) -> ev::EvalResult {
@@ -113,8 +113,8 @@ async fn tasks_flow_through_kafka_and_each_result_counts_once() {
     set_price(&m2, 3_000_000).await;
 
     // Watch the run lifecycle topic from the start.
-    let run_events = crucible_messaging::consumer(&kafka.brokers, "test-run-events", "test").unwrap();
-    run_events.subscribe(&[crucible_messaging::RUNS_TOPIC]).unwrap();
+    let run_events = prill_messaging::consumer(&kafka.brokers, "test-run-events", "test").unwrap();
+    run_events.subscribe(&[prill_messaging::RUNS_TOPIC]).unwrap();
 
     let run = client.create_run(create_run(&owner, &eval.eval_id, &[&m1, &m2])).await.unwrap().into_inner();
     // Repricing after creation doesn't change this run.
@@ -123,8 +123,8 @@ async fn tasks_flow_through_kafka_and_each_result_counts_once() {
     assert_eq!((run.sample_count, run.model_count, run.total_tasks), (7, 2, 14));
 
     // Stand in for the Workers: read every task.
-    let consumer = crucible_messaging::consumer(&kafka.brokers, "test-workers", "test").unwrap();
-    consumer.subscribe(&[crucible_messaging::TASKS_TOPIC]).unwrap();
+    let consumer = prill_messaging::consumer(&kafka.brokers, "test-workers", "test").unwrap();
+    consumer.subscribe(&[prill_messaging::TASKS_TOPIC]).unwrap();
     let mut tasks: HashMap<String, ev::EvalTask> = HashMap::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     while tasks.len() < 14 && tokio::time::Instant::now() < deadline {
@@ -156,7 +156,7 @@ async fn tasks_flow_through_kafka_and_each_result_counts_once() {
     // Results: one failure, then a success for the same task (a redelivery
     // with a different outcome must not count twice), and three plain
     // duplicates. Only the first result per task counts.
-    let producer = crucible_messaging::producer(&kafka.brokers, "test").unwrap();
+    let producer = prill_messaging::producer(&kafka.brokers, "test").unwrap();
     let mut ordered: Vec<&ev::EvalTask> = tasks.values().collect();
     ordered.sort_by_key(|t| t.task_id.clone());
     let failed = ev::eval_result::Outcome::Failure(ev::TaskFailure {
@@ -168,15 +168,15 @@ async fn tasks_flow_through_kafka_and_each_result_counts_once() {
     events.extend(ordered.iter().map(|t| result(t, success())));
     events.extend(ordered[1..4].iter().map(|t| result(t, success())));
     for e in &events {
-        let sent = crucible_messaging::publish(
+        let sent = prill_messaging::publish(
             &producer,
-            crucible_messaging::RESULTS_TOPIC,
+            prill_messaging::RESULTS_TOPIC,
             &e.run_id,
-            crucible_messaging::EVAL_RESULT_TYPE,
+            prill_messaging::EVAL_RESULT_TYPE,
             e,
         )
         .unwrap();
-        crucible_messaging::delivered(sent).await.unwrap();
+        prill_messaging::delivered(sent).await.unwrap();
     }
 
     let detail = eventually(Duration::from_secs(30), "the run to complete", || {
@@ -210,7 +210,7 @@ async fn tasks_flow_through_kafka_and_each_result_counts_once() {
             .await
             .expect("run events")
             .unwrap();
-        let e: ev::RunEvent = crucible_messaging::decode(&msg, crucible_messaging::RUN_EVENT_TYPE).unwrap();
+        let e: ev::RunEvent = prill_messaging::decode(&msg, prill_messaging::RUN_EVENT_TYPE).unwrap();
         assert_eq!(e.run_id, run.id);
         lifecycle.push(e.event.unwrap());
     }

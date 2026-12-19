@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use crucible_proto::catalog::v1 as pb;
+use prill_proto::catalog::v1 as pb;
 use serde::Deserialize;
 
 use crate::auth::AuthUser;
@@ -100,7 +100,7 @@ pub async fn preview(
     user: AuthUser,
     JsonBody(body): JsonBody<PreviewPrompt>,
 ) -> ApiResult<Json<PromptPreview>> {
-    crucible_evalkit::template::validate(&body.prompt_template).map_err(ApiError::bad_request)?;
+    prill_evalkit::template::validate(&body.prompt_template).map_err(ApiError::bad_request)?;
     let limit = body.limit.unwrap_or(3).clamp(1, 10);
     let res = state
         .catalog
@@ -120,14 +120,14 @@ pub async fn preview(
                 Ok(serde_json::Value::Object(m)) => m,
                 _ => serde_json::Map::new(),
             };
-            let fields = crucible_evalkit::template::SampleFields {
+            let fields = prill_evalkit::template::SampleFields {
                 input: &s.input,
                 expected: s.expected.as_deref(),
                 metadata: &metadata,
             };
             RenderedPrompt {
                 sample_ordinal: s.ordinal,
-                prompt: crucible_evalkit::template::render(&body.prompt_template, &fields),
+                prompt: prill_evalkit::template::render(&body.prompt_template, &fields),
                 expected: s.expected,
             }
         })

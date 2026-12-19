@@ -36,7 +36,7 @@ export function AppShell() {
         <div className="mx-auto flex h-14 max-w-6xl items-center gap-6 px-4">
           <NavLink to="/runs" className="flex items-center gap-2 font-semibold">
             <FlaskConical className="text-primary size-5" />
-            Crucible
+            Prill
           </NavLink>
           <nav className="flex items-center gap-1 text-sm" aria-label="Main">
             {links.map((l) => (

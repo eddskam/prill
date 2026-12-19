@@ -1,6 +1,6 @@
 export type Theme = "light" | "dark" | "system";
 
-const KEY = "crucible.theme";
+const KEY = "prill.theme";
 
 export function savedTheme(): Theme {
   const t = localStorage.getItem(KEY);

@@ -62,7 +62,7 @@ fn read_dir(dir: &Path) -> BTreeMap<String, String> {
 
 #[test]
 fn typescript_types_are_current() {
-    let out = std::env::temp_dir().join(format!("crucible-ts-{}", std::process::id()));
+    let out = std::env::temp_dir().join(format!("prill-ts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     // JSON numbers: our u64s (tokens, micro-dollars) stay far below 2^53.
     export(&Config::new().with_large_int("number").with_out_dir(&out));

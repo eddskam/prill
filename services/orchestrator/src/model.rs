@@ -1,8 +1,8 @@
 //! Domain enums and their database (text) and wire (proto) forms.
 
-use crucible_evalkit::scorer;
-use crucible_proto::catalog::v1 as cat;
-use crucible_proto::orchestrator::v1 as pb;
+use prill_evalkit::scorer;
+use prill_proto::catalog::v1 as cat;
+use prill_proto::orchestrator::v1 as pb;
 use uuid::Uuid;
 
 use crate::error::{OrchError, Result};
@@ -41,7 +41,7 @@ impl Caller {
             Ok(cat::Role::Admin) => Role::Admin,
             _ => return Err(OrchError::invalid("caller.role must be MEMBER or ADMIN")),
         };
-        Ok(Self { user_id: crucible_common::id::parse_id("caller.user_id", &c.user_id)?, role })
+        Ok(Self { user_id: prill_common::id::parse_id("caller.user_id", &c.user_id)?, role })
     }
 
     pub fn to_proto(self) -> cat::Caller {

@@ -5,9 +5,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use crucible_proto::catalog::v1 as pb;
-use crucible_proto::orchestrator::v1 as opb;
-use crucible_proto::results::v1 as rpb;
+use prill_proto::catalog::v1 as pb;
+use prill_proto::orchestrator::v1 as opb;
+use prill_proto::results::v1 as rpb;
 use prost::Message as _;
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
@@ -181,7 +181,7 @@ pub async fn events(
     let uuid = run_uuid(&run_id)?;
     // Join the fan-out before reading the snapshot, so nothing published
     // in between is missed.
-    let subscription = state.progress.subscribe(crucible_common::progress::channel(uuid)).await;
+    let subscription = state.progress.subscribe(prill_common::progress::channel(uuid)).await;
     let first = current_progress(&state, user.caller(), &run_id).await?;
     let (tx, rx) = mpsc::channel(8);
     tokio::spawn(follow(state, user.caller(), run_id, subscription, first, tx));

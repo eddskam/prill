@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use crucible_common::{cursor, id};
-use crucible_proto::results::v1 as pb;
-use crucible_proto::results::v1::results_service_server::ResultsService;
+use prill_common::{cursor, id};
+use prill_proto::results::v1 as pb;
+use prill_proto::results::v1::results_service_server::ResultsService;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -28,7 +28,7 @@ impl ResultsGrpc {
     /// admins see all.
     async fn visible_run(
         &self,
-        caller: Option<crucible_proto::catalog::v1::Caller>,
+        caller: Option<prill_proto::catalog::v1::Caller>,
         run_id: &str,
     ) -> Result<RunRow> {
         let caller = Caller::from_proto(caller)?;

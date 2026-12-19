@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use crucible_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
-use crucible_proto::orchestrator::v1::orchestrator_service_client::OrchestratorServiceClient;
-use crucible_proto::results::v1::results_service_client::ResultsServiceClient;
+use prill_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
+use prill_proto::orchestrator::v1::orchestrator_service_client::OrchestratorServiceClient;
+use prill_proto::results::v1::results_service_client::ResultsServiceClient;
 use tonic::transport::Channel;
 
 use crate::auth::JwtKeys;

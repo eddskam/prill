@@ -1,4 +1,4 @@
-//! Cross-cutting building blocks shared by every Crucible service:
+//! Cross-cutting building blocks shared by every Prill service:
 //! logging/tracing setup, graceful shutdown, ID generation and opaque
 //! pagination cursors.
 

@@ -434,7 +434,7 @@ async fn prompt_preview_renders_like_the_orchestrator() {
 
 #[tokio::test]
 async fn serves_the_web_app_with_client_routes_and_cache_headers() {
-    let dir = std::env::temp_dir().join(format!("crucible-web-{}", uuid::Uuid::now_v7()));
+    let dir = std::env::temp_dir().join(format!("prill-web-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(dir.join("assets")).unwrap();
     std::fs::write(dir.join("index.html"), "<!doctype html><div id=root></div>").unwrap();
     std::fs::write(dir.join("assets/app-3f9a.js"), "console.log(1)").unwrap();

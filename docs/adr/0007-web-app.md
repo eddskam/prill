@@ -46,7 +46,7 @@ stream for many runs, worth it only if lists must be real time.
 
 **The eval builder's preview is rendered by the server.** `POST
 /evals/preview` validates the template and renders it against the dataset's
-first samples with `crucible_evalkit::template`, the code the Orchestrator
+first samples with `prill_evalkit::template`, the code the Orchestrator
 uses, so what you see is exactly what models are sent, and template errors
 read the same as when saving. *Rejected:* a TypeScript copy of the template
 syntax, which would have to be kept identical forever.

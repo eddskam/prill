@@ -5,8 +5,8 @@
 
 use std::time::Duration;
 
-use crucible_testkit::{TestCatalog, TestPostgres, TestRedis, TestRedpanda, arithmetic_jsonl, eventually};
 use mock_llm::Behaviour;
+use prill_testkit::{TestCatalog, TestPostgres, TestRedis, TestRedpanda, arithmetic_jsonl, eventually};
 use reqwest::multipart::{Form, Part};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
@@ -130,7 +130,7 @@ async fn a_run_is_watched_live_and_its_results_read_back() {
     let paid = catalog.mock_model(&admin, "mock-paid").await;
     catalog
         .client()
-        .update_provider_model(crucible_proto::catalog::v1::UpdateProviderModelRequest {
+        .update_provider_model(prill_proto::catalog::v1::UpdateProviderModelRequest {
             caller: Some(admin.clone()),
             id: paid.id.clone(),
             price_in_micros_per_mtok: Some(3_000_000),
@@ -196,7 +196,7 @@ async fn a_run_is_watched_live_and_its_results_read_back() {
     let run: Value = res.json().await.unwrap();
     assert_eq!((run["status"].as_str(), run["total_tasks"].as_u64()), (Some("pending"), Some(20)));
     let run_id = run["id"].as_str().unwrap().to_owned();
-    let channel = crucible_common::progress::channel(&run_id);
+    let channel = prill_common::progress::channel(&run_id);
 
     // Before anything is recorded, summary and results are empty, not 404.
     let summary: Value =

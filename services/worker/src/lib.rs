@@ -1,4 +1,4 @@
-//! Crucible Worker: consumes eval tasks from Kafka, calls the model, scores
+//! Prill Worker: consumes eval tasks from Kafka, calls the model, scores
 //! the answer and publishes the result.
 
 pub mod config;

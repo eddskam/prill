@@ -1,9 +1,9 @@
 {
   "identities": [
     {
-      "name": "crucible",
+      "name": "prill",
       "credentials": [
-        { "accessKey": "crucible", "secretKey": "crucible-dev-secret" }
+        { "accessKey": "prill", "secretKey": "prill-dev-secret" }
       ],
       "actions": ["Admin", "Read", "Write", "List", "Tagging"]
     }

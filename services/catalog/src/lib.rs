@@ -1,4 +1,4 @@
-//! Crucible Catalog service: users, provider models, datasets and evals,
+//! Prill Catalog service: users, provider models, datasets and evals,
 //! served over gRPC.
 
 pub mod config;

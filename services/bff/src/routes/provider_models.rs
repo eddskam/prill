@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use crucible_proto::catalog::v1 as pb;
+use prill_proto::catalog::v1 as pb;
 use serde::Deserialize;
 
 use crate::auth::{AdminUser, AuthUser};

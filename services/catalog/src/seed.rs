@@ -19,7 +19,7 @@ pub async fn run(pool: &PgPool, cfg: &SeedConfig) -> Result<()> {
             Some(_) => {}
             None => {
                 let hash = password::hash(pw.clone()).await?;
-                let id = crucible_common::id::new_id();
+                let id = prill_common::id::new_id();
                 users::insert(pool, id, &email, &hash, Role::Admin.as_str()).await?;
                 tracing::info!(%email, "seeded admin user");
             }
@@ -30,7 +30,7 @@ pub async fn run(pool: &PgPool, cfg: &SeedConfig) -> Result<()> {
         let inserted = provider_models::insert_if_absent(
             pool,
             provider_models::NewProviderModel {
-                id: crucible_common::id::new_id(),
+                id: prill_common::id::new_id(),
                 provider: Provider::Mock.as_str(),
                 model_name: "mock-echo",
                 display_name: "Mock (echo)",

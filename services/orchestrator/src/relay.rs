@@ -12,8 +12,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crucible_messaging::rdkafka::producer::FutureProducer;
-use crucible_proto::events::v1 as ev;
+use prill_messaging::rdkafka::producer::FutureProducer;
+use prill_proto::events::v1 as ev;
 use sqlx::PgPool;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -64,11 +64,11 @@ impl Relay {
         let mut in_flight = Vec::with_capacity(rows.len());
         for row in &rows {
             let event = to_event(row);
-            match crucible_messaging::publish(
+            match prill_messaging::publish(
                 &self.producer,
                 &self.topic,
                 &row.id.to_string(),
-                crucible_messaging::EVAL_TASK_TYPE,
+                prill_messaging::EVAL_TASK_TYPE,
                 &event,
             ) {
                 Ok(delivery) => in_flight.push((row.id, delivery)),
@@ -76,7 +76,7 @@ impl Relay {
             }
         }
         let outcomes = futures::future::join_all(
-            in_flight.into_iter().map(|(id, d)| async move { (id, crucible_messaging::delivered(d).await) }),
+            in_flight.into_iter().map(|(id, d)| async move { (id, prill_messaging::delivered(d).await) }),
         )
         .await;
 
@@ -112,11 +112,11 @@ impl Relay {
                 in_flight.push((row.id, None));
                 continue;
             };
-            match crucible_messaging::publish(
+            match prill_messaging::publish(
                 &self.producer,
                 &self.runs_topic,
                 &row.run_id.to_string(),
-                crucible_messaging::RUN_EVENT_TYPE,
+                prill_messaging::RUN_EVENT_TYPE,
                 &event,
             ) {
                 Ok(delivery) => in_flight.push((row.id, Some(delivery))),
@@ -129,7 +129,7 @@ impl Relay {
         for (id, delivery) in in_flight {
             match delivery {
                 None => acked.push(id),
-                Some(d) => match crucible_messaging::delivered(d).await {
+                Some(d) => match prill_messaging::delivered(d).await {
                     Ok(()) => acked.push(id),
                     Err(e) => {
                         tracing::warn!(event_id = id, error = %e, "run event not acknowledged; will retry");

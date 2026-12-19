@@ -10,11 +10,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use crucible_messaging::rdkafka::Message as _;
-use crucible_messaging::rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
-use crucible_messaging::rdkafka::message::BorrowedMessage;
-use crucible_proto::catalog::v1 as cat;
-use crucible_proto::events::v1 as ev;
+use prill_messaging::rdkafka::Message as _;
+use prill_messaging::rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
+use prill_messaging::rdkafka::message::BorrowedMessage;
+use prill_proto::catalog::v1 as cat;
+use prill_proto::events::v1 as ev;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -82,7 +82,7 @@ impl ResultsConsumer {
         let result: ev::EvalResult;
         let run_event: ev::RunEvent;
         let change = if m.topic() == self.results_topic {
-            result = match crucible_messaging::decode(m, crucible_messaging::EVAL_RESULT_TYPE) {
+            result = match prill_messaging::decode(m, prill_messaging::EVAL_RESULT_TYPE) {
                 Ok(r) => r,
                 Err(e) => return skip(&e.to_string()),
             };
@@ -91,7 +91,7 @@ impl ResultsConsumer {
                 Err(why) => return skip(why),
             }
         } else if m.topic() == self.runs_topic {
-            run_event = match crucible_messaging::decode(m, crucible_messaging::RUN_EVENT_TYPE) {
+            run_event = match prill_messaging::decode(m, prill_messaging::RUN_EVENT_TYPE) {
                 Ok(e) => e,
                 Err(e) => return skip(&e.to_string()),
             };

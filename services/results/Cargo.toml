@@ -1,6 +1,6 @@
 [package]
 name = "results"
-description = "Crucible Results service: per-sample results, aggregates and live progress."
+description = "Prill Results service: per-sample results, aggregates and live progress."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,9 +13,9 @@ workspace = true
 anyhow = "1.0.105"
 chrono = { version = "0.4.46", default-features = false, features = ["std", "clock"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
-crucible-common = { version = "0.1.0", path = "../../crates/common" }
-crucible-messaging = { version = "0.1.0", path = "../../crates/messaging" }
-crucible-proto = { version = "0.1.0", path = "../../crates/proto" }
+prill-common = { version = "0.1.0", path = "../../crates/common" }
+prill-messaging = { version = "0.1.0", path = "../../crates/messaging" }
+prill-proto = { version = "0.1.0", path = "../../crates/proto" }
 prost = "0.14.6"
 redis = { version = "1.8.5", default-features = false, features = ["tokio-comp", "connection-manager"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "migrate", "macros"] }
@@ -29,7 +29,7 @@ tracing = "0.1.45"
 uuid = { version = "1.29.3", features = ["v7"] }
 
 [dev-dependencies]
-crucible-testkit = { path = "../../crates/testkit" }
+prill-testkit = { path = "../../crates/testkit" }
 futures = "0.3.34"
 redis = { version = "1.8.5", default-features = false, features = ["tokio-comp"] }
 tokio = { version = "1.54.2", features = ["full"] }

@@ -1,7 +1,7 @@
 //! Domain enums and the authenticated caller. Each enum has a stable string
 //! form (stored in Postgres) and a mapping to and from its protobuf enum.
 
-use crucible_proto::catalog::v1 as pb;
+use prill_proto::catalog::v1 as pb;
 use uuid::Uuid;
 
 use crate::error::{CatalogError, Result};
@@ -55,7 +55,7 @@ impl Caller {
     pub fn from_proto(c: Option<pb::Caller>) -> Result<Self> {
         let c = c.ok_or_else(|| CatalogError::invalid("caller is required"))?;
         Ok(Self {
-            user_id: crucible_common::id::parse_id("caller.user_id", &c.user_id)?,
+            user_id: prill_common::id::parse_id("caller.user_id", &c.user_id)?,
             role: Role::from_proto(c.role)?,
         })
     }

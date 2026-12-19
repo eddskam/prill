@@ -2,9 +2,9 @@
 //! call the repositories, convert rows to protobuf.
 
 use bytes::{Bytes, BytesMut};
-use crucible_common::{cursor, id};
-use crucible_proto::catalog::v1 as pb;
-use crucible_proto::catalog::v1::catalog_service_server::CatalogService;
+use prill_common::{cursor, id};
+use prill_proto::catalog::v1 as pb;
+use prill_proto::catalog::v1::catalog_service_server::CatalogService;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;

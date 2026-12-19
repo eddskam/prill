@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use crucible_proto::catalog::v1::Provider;
-use crucible_proto::events::v1::FailureKind;
+use prill_proto::catalog::v1::Provider;
+use prill_proto::events::v1::FailureKind;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;

@@ -1,6 +1,6 @@
 mod support;
 
-use crucible_proto::catalog::v1 as pb;
+use prill_proto::catalog::v1 as pb;
 use support::*;
 use tonic::Code;
 

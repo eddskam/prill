@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use crucible_proto::events::v1::FailureKind;
 use mock_llm::Behaviour;
+use prill_proto::events::v1::FailureKind;
 use worker::provider::{MOCK_EXPECTED_HEADER, MessagesClient, RetryPolicy};
 
 async fn mock(b: Behaviour) -> String {
@@ -75,7 +75,7 @@ async fn slow_responses_time_out() {
 
 #[tokio::test]
 async fn unreachable_provider_is_a_provider_error() {
-    let port = crucible_testkit::free_port();
+    let port = prill_testkit::free_port();
     let client =
         MessagesClient::mock(&format!("http://127.0.0.1:{port}"), Duration::from_secs(1), retry(2)).unwrap();
     let f = client.complete("mock-a", "hi", 64, None).await.unwrap_err();

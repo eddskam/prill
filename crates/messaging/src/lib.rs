@@ -28,9 +28,9 @@ pub const RUNS_TOPIC: &str = "eval.runs";
 /// Partitions per topic: the ceiling on how many workers share the load.
 pub const DEFAULT_PARTITIONS: i32 = 12;
 
-pub const EVAL_TASK_TYPE: &str = "crucible.events.v1.EvalTask";
-pub const EVAL_RESULT_TYPE: &str = "crucible.events.v1.EvalResult";
-pub const RUN_EVENT_TYPE: &str = "crucible.events.v1.RunEvent";
+pub const EVAL_TASK_TYPE: &str = "prill.events.v1.EvalTask";
+pub const EVAL_RESULT_TYPE: &str = "prill.events.v1.EvalResult";
+pub const RUN_EVENT_TYPE: &str = "prill.events.v1.RunEvent";
 
 const TYPE_HEADER: &str = "ce-type";
 const VERSION_HEADER: &str = "ce-specversion";

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use crucible_messaging::rdkafka::consumer::Consumer;
-use crucible_proto::results::v1::results_service_server::ResultsServiceServer;
+use prill_messaging::rdkafka::consumer::Consumer;
+use prill_proto::results::v1::results_service_server::ResultsServiceServer;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
@@ -39,15 +39,10 @@ pub async fn run(
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     let topics = [settings.topics.results.as_str(), settings.topics.runs.as_str()];
-    crucible_messaging::ensure_topics(
-        &settings.brokers,
-        &topics,
-        settings.partitions,
-        Duration::from_secs(60),
-    )
-    .await
-    .context("creating Kafka topics")?;
-    let consumer = crucible_messaging::consumer(&settings.brokers, &settings.consumer_group, "results")
+    prill_messaging::ensure_topics(&settings.brokers, &topics, settings.partitions, Duration::from_secs(60))
+        .await
+        .context("creating Kafka topics")?;
+    let consumer = prill_messaging::consumer(&settings.brokers, &settings.consumer_group, "results")
         .context("creating Kafka consumer")?;
     consumer.subscribe(&topics).context("subscribing to topics")?;
     // Opening a client only parses the URL; the publisher connects (and

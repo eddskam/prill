@@ -2,7 +2,7 @@
 
 use std::future::Future;
 
-use crucible_proto::catalog::v1::catalog_service_server::CatalogServiceServer;
+use prill_proto::catalog::v1::catalog_service_server::CatalogServiceServer;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;

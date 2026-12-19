@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package crucible.catalog.v1;
+package prill.catalog.v1;
 
 // The Catalog service owns users, provider models, datasets and eval
 // definitions. Datasets and evals are append-only: every change creates a new

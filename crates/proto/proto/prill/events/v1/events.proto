@@ -3,9 +3,9 @@ syntax = "proto3";
 // Messages that travel over Kafka. Every message carries headers naming its
 // type ("ce-type") and schema version ("ce-specversion"), so consumers can
 // reject what they don't understand instead of misreading it.
-package crucible.events.v1;
+package prill.events.v1;
 
-import "crucible/catalog/v1/catalog.proto";
+import "prill/catalog/v1/catalog.proto";
 
 // Topic `eval.tasks`, keyed by task_id so tasks spread over all partitions.
 //
@@ -29,13 +29,13 @@ message EvalTask {
 
 message TargetModel {
   string provider_model_id = 1;
-  crucible.catalog.v1.Provider provider = 2;
+  prill.catalog.v1.Provider provider = 2;
   // The provider's own model id, e.g. "claude-opus-5-5" or "mock-echo".
   string model_name = 3;
 }
 
 message ScorerSpec {
-  crucible.catalog.v1.ScorerType type = 1;
+  prill.catalog.v1.ScorerType type = 1;
   // Normalised config as stored by the Catalog (defaults filled in).
   string config_json = 2;
 }
@@ -135,7 +135,7 @@ message RunStarted {
 
 message RunModelInfo {
   string provider_model_id = 1;
-  crucible.catalog.v1.Provider provider = 2;
+  prill.catalog.v1.Provider provider = 2;
   string model_name = 3;
   string display_name = 4;
   // Micro-USD per million tokens, as configured when the run was created.

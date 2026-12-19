@@ -1,6 +1,6 @@
-# Local infrastructure for Crucible. Services (catalog, bff, ...) run on the
+# Local infrastructure for Prill. Services (catalog, bff, ...) run on the
 # host with `cargo run` during development; they get containers on Day 13.
-name: crucible
+name: prill
 
 services:
   postgres:
@@ -82,7 +82,7 @@ services:
     image: chrislusf/seaweedfs:3.80
     entrypoint: ["/bin/sh", "-c"]
     command:
-      - echo 's3.bucket.create -name crucible-datasets' | weed shell -master=seaweedfs:9333 || true
+      - echo 's3.bucket.create -name prill-datasets' | weed shell -master=seaweedfs:9333 || true
     depends_on:
       seaweedfs: { condition: service_healthy }
     restart: "no"

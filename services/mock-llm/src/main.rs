@@ -25,7 +25,7 @@ struct Config {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    crucible_common::telemetry::init("mock-llm");
+    prill_common::telemetry::init("mock-llm");
     let cfg = Config::parse();
     let behaviour = Behaviour {
         accuracy: cfg.accuracy.clamp(0.0, 1.0),
@@ -37,7 +37,7 @@ async fn main() -> anyhow::Result<()> {
         tokio::net::TcpListener::bind(cfg.addr).await.with_context(|| format!("binding {}", cfg.addr))?;
     tracing::info!(addr = %cfg.addr, ?behaviour, "mock-llm listening");
     axum::serve(listener, mock_llm::router(behaviour))
-        .with_graceful_shutdown(crucible_common::shutdown::signal())
+        .with_graceful_shutdown(prill_common::shutdown::signal())
         .await?;
     tracing::info!("mock-llm stopped");
     Ok(())

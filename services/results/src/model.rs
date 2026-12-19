@@ -1,7 +1,7 @@
 //! The caller, and the text forms enums take in the database.
 
-use crucible_proto::catalog::v1 as cat;
-use crucible_proto::events::v1 as ev;
+use prill_proto::catalog::v1 as cat;
+use prill_proto::events::v1 as ev;
 use uuid::Uuid;
 
 use crate::error::{Result, ResultsError};
@@ -21,7 +21,7 @@ impl Caller {
             Ok(cat::Role::Admin) => true,
             _ => return Err(ResultsError::invalid("caller.role must be MEMBER or ADMIN")),
         };
-        Ok(Self { user_id: crucible_common::id::parse_id("caller.user_id", &c.user_id)?, admin })
+        Ok(Self { user_id: prill_common::id::parse_id("caller.user_id", &c.user_id)?, admin })
     }
 
     /// Owner filter for queries: admins see every run.

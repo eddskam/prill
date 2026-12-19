@@ -39,7 +39,7 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
       <Card className="w-full max-w-sm">
         <CardHeader>
           <div className="mb-2 flex items-center gap-2 font-semibold">
-            <FlaskConical className="text-primary size-5" /> Crucible
+            <FlaskConical className="text-primary size-5" /> Prill
           </div>
           <h1 className="text-xl leading-none font-semibold">
             {mode === "login" ? "Sign in" : "Create an account"}

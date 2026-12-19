@@ -15,9 +15,9 @@ axum-extra = { version = "0.12.6", features = ["cookie"] }
 bytes = "1.12.2"
 chrono = { version = "0.4.46", default-features = false, features = ["std", "clock", "serde"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
-crucible-common = { version = "0.1.0", path = "../../crates/common" }
-crucible-evalkit = { version = "0.1.0", path = "../../crates/evalkit" }
-crucible-proto = { version = "0.1.0", path = "../../crates/proto" }
+prill-common = { version = "0.1.0", path = "../../crates/common" }
+prill-evalkit = { version = "0.1.0", path = "../../crates/evalkit" }
+prill-proto = { version = "0.1.0", path = "../../crates/proto" }
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 prost = "0.14.6"
 redis = { version = "1.8.5", default-features = false, features = ["tokio-comp"] }
@@ -38,7 +38,7 @@ uuid = { version = "1.29.3", features = ["v7", "serde"] }
 [dev-dependencies]
 axum = "0.8.9"
 catalog = { path = "../catalog" }
-crucible-testkit = { path = "../../crates/testkit" }
+prill-testkit = { path = "../../crates/testkit" }
 futures = "0.3.34"
 mock-llm = { path = "../mock-llm" }
 orchestrator = { path = "../orchestrator" }

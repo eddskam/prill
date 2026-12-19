@@ -7,8 +7,8 @@ use catalog::domain::model::Role;
 use catalog::server;
 use catalog::service::CatalogGrpc;
 use catalog::storage::DatasetStore;
-use crucible_proto::catalog::v1 as pb;
-use crucible_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
+use prill_proto::catalog::v1 as pb;
+use prill_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
 use sqlx::PgPool;
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::runners::AsyncRunner;
@@ -66,7 +66,7 @@ impl TestCatalog {
 
     /// Admins can't be created over the API, so tests insert one directly.
     pub async fn admin(&self) -> pb::Caller {
-        let id = crucible_common::id::new_id();
+        let id = prill_common::id::new_id();
         let hash = catalog::domain::password::hash("password123".into()).await.unwrap();
         catalog::repo::users::insert(
             &self.pool,

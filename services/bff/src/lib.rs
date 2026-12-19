@@ -1,4 +1,4 @@
-//! Crucible BFF: the REST API the React app talks to. It authenticates
+//! Prill BFF: the REST API the React app talks to. It authenticates
 //! users, then calls internal services over gRPC on their behalf.
 
 pub mod app;

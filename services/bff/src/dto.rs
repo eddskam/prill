@@ -4,9 +4,9 @@
 //! strings, and embedded JSON becomes real JSON.
 
 use chrono::{DateTime, Utc};
-use crucible_proto::catalog::v1 as pb;
-use crucible_proto::orchestrator::v1 as opb;
-use crucible_proto::results::v1 as rpb;
+use prill_proto::catalog::v1 as pb;
+use prill_proto::orchestrator::v1 as opb;
+use prill_proto::results::v1 as rpb;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;

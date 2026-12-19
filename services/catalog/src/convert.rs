@@ -2,7 +2,7 @@
 //! the handlers read as business flow, not field copying.
 
 use chrono::{DateTime, Utc};
-use crucible_proto::catalog::v1 as pb;
+use prill_proto::catalog::v1 as pb;
 
 use crate::domain::model::{Provider, Role, ScorerType};
 use crate::error::Result;

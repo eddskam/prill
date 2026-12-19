@@ -1,4 +1,4 @@
-//! Crucible Orchestrator: turns a run request into one task per sample per
+//! Prill Orchestrator: turns a run request into one task per sample per
 //! model, publishes the tasks to Kafka through a transactional outbox, and
 //! tracks results until the run completes.
 

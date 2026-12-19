@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use crucible_messaging::rdkafka::consumer::Consumer;
-use crucible_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
-use crucible_proto::orchestrator::v1::orchestrator_service_server::OrchestratorServiceServer;
+use prill_messaging::rdkafka::consumer::Consumer;
+use prill_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
+use prill_proto::orchestrator::v1::orchestrator_service_server::OrchestratorServiceServer;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
@@ -44,20 +44,15 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     let topics =
         [settings.topics.tasks.as_str(), settings.topics.results.as_str(), settings.topics.runs.as_str()];
-    crucible_messaging::ensure_topics(
-        &settings.brokers,
-        &topics,
-        settings.partitions,
-        Duration::from_secs(60),
-    )
-    .await
-    .context("creating Kafka topics")?;
+    prill_messaging::ensure_topics(&settings.brokers, &topics, settings.partitions, Duration::from_secs(60))
+        .await
+        .context("creating Kafka topics")?;
 
     let catalog = CatalogServiceClient::new(
         Channel::from_shared(settings.catalog_url.clone()).context("invalid CATALOG_URL")?.connect_lazy(),
     );
-    let producer = crucible_messaging::producer(&settings.brokers, "orchestrator")?;
-    let consumer = crucible_messaging::consumer(&settings.brokers, &settings.consumer_group, "orchestrator")?;
+    let producer = prill_messaging::producer(&settings.brokers, "orchestrator")?;
+    let consumer = prill_messaging::consumer(&settings.brokers, &settings.consumer_group, "orchestrator")?;
     consumer.subscribe(&[&settings.topics.results]).context("subscribing to results")?;
 
     let expand_wakeup = Arc::new(Notify::new());

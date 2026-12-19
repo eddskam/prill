@@ -2,7 +2,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum_extra::extract::CookieJar;
-use crucible_proto::catalog::v1 as pb;
+use prill_proto::catalog::v1 as pb;
 
 use crate::auth::{AuthUser, JwtKeys, Role};
 use crate::dto::{Credentials, Session, User};

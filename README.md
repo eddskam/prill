@@ -1,4 +1,7 @@
-# Crucible
+# Prill
+
+*A prill is the bead of precious metal left after a fire assay: what
+survives the test, and what gets weighed.*
 
 A distributed LLM evaluation platform in Rust. Upload a dataset of prompts,
 define an eval (a prompt template plus a scorer), run it against several
@@ -43,7 +46,7 @@ Solid lines are built; dotted lines are planned.
 |---|---|---|---|
 | `web` | The React app: datasets, eval builder with live prompt preview, run launcher, live progress, results | `:5173` in development; served by the BFF in production | none |
 | `services/bff` | Auth, validation, REST for the UI, streams uploads to the Catalog, serves the built web app | REST `:8000` | none (stateless) |
-| `services/catalog` | Users, provider models, versioned datasets and evals, eval snapshots | gRPC `:51051` | `catalog` database, `crucible-datasets` bucket |
+| `services/catalog` | Users, provider models, versioned datasets and evals, eval snapshots | gRPC `:51051` | `catalog` database, `prill-datasets` bucket |
 | `services/orchestrator` | Creates runs, expands them into one task per sample per model, publishes tasks, records results | gRPC `:51052`, Kafka | `orchestrator` database |
 | `services/results` | Records every result, keeps per-model aggregates, publishes live progress snapshots | gRPC `:51053`, Kafka, Redis | `results` database |
 | `services/worker` | Consumes tasks, calls the model (with retries), scores the output, publishes results | Kafka | none (stateless; scale out freely) |
@@ -100,7 +103,7 @@ Open **http://localhost:5173**, create an account, upload
 against the mock models. To add or price models, sign in as the seeded admin
 (`ADMIN_EMAIL` / `ADMIN_PASSWORD` in `.env`).
 
-Crucible's containers publish uncommon host ports (Postgres 15432, Redis
+Prill's containers publish uncommon host ports (Postgres 15432, Redis
 16379, Kafka 29092, Redpanda Console 18080, SeaweedFS 8333; gRPC services on
 51051–51053), so it runs alongside other projects using the defaults. If
 something else holds one of them anyway, `make dev` says what and stops.

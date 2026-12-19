@@ -6,7 +6,7 @@ use clap::Parser;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    crucible_common::telemetry::init("bff");
+    prill_common::telemetry::init("bff");
     let cfg = Config::parse();
 
     let state = bff::app::state(&cfg)?;
@@ -16,7 +16,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("binding {}", cfg.http_addr))?;
     tracing::info!(addr = %cfg.http_addr, catalog = %cfg.catalog_url, "bff listening");
-    axum::serve(listener, app).with_graceful_shutdown(crucible_common::shutdown::signal()).await?;
+    axum::serve(listener, app).with_graceful_shutdown(prill_common::shutdown::signal()).await?;
     tracing::info!("bff stopped");
     Ok(())
 }

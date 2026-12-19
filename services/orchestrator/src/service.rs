@@ -4,12 +4,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use crucible_common::{cursor, id};
-use crucible_evalkit::scorer;
-use crucible_proto::catalog::v1 as cat;
-use crucible_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
-use crucible_proto::orchestrator::v1 as pb;
-use crucible_proto::orchestrator::v1::orchestrator_service_server::OrchestratorService;
+use prill_common::{cursor, id};
+use prill_evalkit::scorer;
+use prill_proto::catalog::v1 as cat;
+use prill_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
+use prill_proto::orchestrator::v1 as pb;
+use prill_proto::orchestrator::v1::orchestrator_service_server::OrchestratorService;
 use sqlx::PgPool;
 use tokio::sync::Notify;
 use tonic::transport::Channel;

@@ -4,13 +4,13 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crucible_messaging::rdkafka::consumer::{BaseConsumer, Consumer};
-use crucible_messaging::rdkafka::{Offset, TopicPartitionList};
-use crucible_messaging::{RESULTS_TOPIC, TASKS_TOPIC};
-use crucible_proto::catalog::v1::{Provider, ScorerType};
-use crucible_proto::events::v1 as ev;
-use crucible_testkit::{TestRedpanda, eventually};
 use mock_llm::Behaviour;
+use prill_messaging::rdkafka::consumer::{BaseConsumer, Consumer};
+use prill_messaging::rdkafka::{Offset, TopicPartitionList};
+use prill_messaging::{RESULTS_TOPIC, TASKS_TOPIC};
+use prill_proto::catalog::v1::{Provider, ScorerType};
+use prill_proto::events::v1 as ev;
+use prill_testkit::{TestRedpanda, eventually};
 use tokio_util::sync::CancellationToken;
 use worker::config::Settings;
 
@@ -51,7 +51,7 @@ fn task(
 /// Sum of the group's committed offsets over all partitions of a topic,
 /// i.e. how many messages it has fully handled.
 fn committed(brokers: &str, group: &str, topic: &str, partitions: i32) -> i64 {
-    let c: BaseConsumer = crucible_messaging::rdkafka::ClientConfig::new()
+    let c: BaseConsumer = prill_messaging::rdkafka::ClientConfig::new()
         .set("bootstrap.servers", brokers)
         .set("group.id", group)
         .create()
@@ -81,7 +81,7 @@ async fn runs_scores_and_acknowledges_tasks() {
         error_rate: 0.0,
     })
     .await;
-    crucible_messaging::ensure_topics(
+    prill_messaging::ensure_topics(
         &kafka.brokers,
         &[TASKS_TOPIC, RESULTS_TOPIC],
         12,
@@ -120,38 +120,27 @@ async fn runs_scores_and_acknowledges_tasks() {
     let real = task(Provider::Anthropic, ScorerType::ExactMatch, "", "Hello", Some("Hi"));
     tasks.extend([regex.clone(), schema.clone(), judge.clone(), real.clone()]);
 
-    let producer = crucible_messaging::producer(&kafka.brokers, "test").unwrap();
+    let producer = prill_messaging::producer(&kafka.brokers, "test").unwrap();
     for t in &tasks {
-        let sent = crucible_messaging::publish(
-            &producer,
-            TASKS_TOPIC,
-            &t.task_id,
-            crucible_messaging::EVAL_TASK_TYPE,
-            t,
-        )
-        .unwrap();
-        crucible_messaging::delivered(sent).await.unwrap();
+        let sent =
+            prill_messaging::publish(&producer, TASKS_TOPIC, &t.task_id, prill_messaging::EVAL_TASK_TYPE, t)
+                .unwrap();
+        prill_messaging::delivered(sent).await.unwrap();
     }
     // A message of the wrong type is skipped, not retried forever.
     let junk = ev::EvalResult::default();
-    let sent = crucible_messaging::publish(
-        &producer,
-        TASKS_TOPIC,
-        "junk",
-        crucible_messaging::EVAL_RESULT_TYPE,
-        &junk,
-    )
-    .unwrap();
-    crucible_messaging::delivered(sent).await.unwrap();
+    let sent =
+        prill_messaging::publish(&producer, TASKS_TOPIC, "junk", prill_messaging::EVAL_RESULT_TYPE, &junk)
+            .unwrap();
+    prill_messaging::delivered(sent).await.unwrap();
 
-    let consumer = crucible_messaging::consumer(&kafka.brokers, "test-results", "test").unwrap();
+    let consumer = prill_messaging::consumer(&kafka.brokers, "test-results", "test").unwrap();
     consumer.subscribe(&[RESULTS_TOPIC]).unwrap();
     let mut results: HashMap<String, ev::EvalResult> = HashMap::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     while results.len() < tasks.len() && tokio::time::Instant::now() < deadline {
         if let Ok(Ok(m)) = tokio::time::timeout(Duration::from_secs(2), consumer.recv()).await {
-            let r: ev::EvalResult =
-                crucible_messaging::decode(&m, crucible_messaging::EVAL_RESULT_TYPE).unwrap();
+            let r: ev::EvalResult = prill_messaging::decode(&m, prill_messaging::EVAL_RESULT_TYPE).unwrap();
             results.insert(r.task_id.clone(), r);
         }
     }

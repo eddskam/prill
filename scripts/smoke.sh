@@ -4,7 +4,7 @@
 set -euo pipefail
 
 BASE="${BASE:-http://127.0.0.1:8000/api/v1}"
-ADMIN_EMAIL="${ADMIN_EMAIL:-admin@crucible.local}"
+ADMIN_EMAIL="${ADMIN_EMAIL:-admin@prill.local}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-change-me-admin}"
 DATASET="$(dirname "$0")/../examples/datasets/arithmetic.jsonl"
 EMAIL="smoke-$(date +%s)@example.com"

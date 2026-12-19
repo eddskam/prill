@@ -7,7 +7,7 @@ use clap::Parser;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    crucible_common::telemetry::init("catalog");
+    prill_common::telemetry::init("catalog");
     let cfg = Config::parse();
 
     let pool =
@@ -24,7 +24,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("binding {}", cfg.grpc_addr))?;
     tracing::info!(addr = %cfg.grpc_addr, "catalog listening");
-    server::serve(listener, service, crucible_common::shutdown::signal()).await?;
+    server::serve(listener, service, prill_common::shutdown::signal()).await?;
     tracing::info!("catalog stopped");
     Ok(())
 }

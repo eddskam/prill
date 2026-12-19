@@ -3,9 +3,9 @@ syntax = "proto3";
 // Results service: per-sample results, aggregates and live progress. It
 // learns everything from Kafka (`eval.results`, `eval.runs`) and is only
 // read over gRPC.
-package crucible.results.v1;
+package prill.results.v1;
 
-import "crucible/catalog/v1/catalog.proto";
+import "prill/catalog/v1/catalog.proto";
 
 service ResultsService {
   // The run's current counters. Also the payload published to Redis on
@@ -35,7 +35,7 @@ message Counts {
 }
 
 message GetRunProgressRequest {
-  crucible.catalog.v1.Caller caller = 1;
+  prill.catalog.v1.Caller caller = 1;
   string run_id = 2;
 }
 
@@ -59,7 +59,7 @@ message ModelProgress {
 }
 
 message GetRunSummaryRequest {
-  crucible.catalog.v1.Caller caller = 1;
+  prill.catalog.v1.Caller caller = 1;
   string run_id = 2;
 }
 
@@ -71,7 +71,7 @@ message RunSummary {
 
 message ModelSummary {
   string provider_model_id = 1;
-  crucible.catalog.v1.Provider provider = 2;
+  prill.catalog.v1.Provider provider = 2;
   string model_name = 3;
   string display_name = 4;
   Counts counts = 5;
@@ -101,9 +101,9 @@ enum OutcomeFilter {
 }
 
 message ListTaskResultsRequest {
-  crucible.catalog.v1.Caller caller = 1;
+  prill.catalog.v1.Caller caller = 1;
   string run_id = 2;
-  crucible.catalog.v1.PageRequest page = 3;
+  prill.catalog.v1.PageRequest page = 3;
   // Empty for every model.
   string provider_model_id = 4;
   OutcomeFilter outcome = 5;

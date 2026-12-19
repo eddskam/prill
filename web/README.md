@@ -1,6 +1,6 @@
 # web
 
-The Crucible web app: React 19 + TypeScript, Vite, Tailwind with shadcn/ui,
+The Prill web app: React 19 + TypeScript, Vite, Tailwind with shadcn/ui,
 TanStack Query, React Router, Recharts. See the main README's _Web app_
 section and [ADR 7](../docs/adr/0007-web-app.md).
 

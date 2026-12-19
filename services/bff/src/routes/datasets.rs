@@ -7,8 +7,8 @@ use axum::extract::multipart::Field;
 use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
 use bytes::Bytes;
-use crucible_proto::catalog::v1 as pb;
 use pb::upload_dataset_request::Payload;
+use prill_proto::catalog::v1 as pb;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 

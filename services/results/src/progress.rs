@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use crucible_proto::results::v1 as pb;
+use prill_proto::results::v1 as pb;
 use prost::Message as _;
 use redis::aio::ConnectionManager;
 use sqlx::PgPool;
@@ -185,7 +185,7 @@ impl Publisher {
         };
         let snapshot = snapshot(&self.pool, &run).await?;
         redis::cmd("PUBLISH")
-            .arg(crucible_common::progress::channel(run_id))
+            .arg(prill_common::progress::channel(run_id))
             .arg(snapshot.encode_to_vec())
             .query_async::<i64>(conn)
             .await?;

@@ -1,4 +1,4 @@
-# Crucible developer commands. Run `make help` for the list.
+# Prill developer commands. Run `make help` for the list.
 
 COMPOSE := docker compose -f deploy/docker-compose.yml
 INFRA   := postgres redpanda redpanda-console redis seaweedfs

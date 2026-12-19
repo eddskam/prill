@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs every Crucible service in one terminal, with each log line prefixed
+# Runs every Prill service in one terminal, with each log line prefixed
 # by its service. Ctrl-C stops them all. Starts the infrastructure
 # (`make up`) if it isn't running; settings come from .env (`make setup`).
 set -euo pipefail
@@ -11,7 +11,7 @@ fi
 
 SERVICES=(mock-llm catalog orchestrator worker results bff)
 
-# The services need Postgres, Kafka, Redis and the object store. If Crucible's
+# The services need Postgres, Kafka, Redis and the object store. If Prill's
 # own containers aren't running (Docker restarted, the Mac slept, or `make up`
 # was never run), start them first instead of letting every service time out.
 # (Checking the containers, not just the ports: another project's Postgres on
@@ -25,13 +25,13 @@ infra_up() {
     grep -qx "$svc" <<<"$running" || return 1
   done
 }
-# Ports Crucible publishes, and who else might hold them.
+# Ports Prill publishes, and who else might hold them.
 port_conflicts() {
   local port holder found=0
   for port in 15432 29092 16379 8333 18080; do
     (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || continue
     holder=$(docker ps --filter "publish=$port" --format '{{.Names}}' | head -1)
-    [[ $holder == crucible-* ]] && continue
+    [[ $holder == prill-* ]] && continue
     echo "  port $port is in use by ${holder:-a process outside Docker (see: lsof -nP -iTCP:$port -sTCP:LISTEN)}" >&2
     found=1
   done
@@ -43,7 +43,7 @@ if ! infra_up; then
     exit 1
   fi
   if port_conflicts; then
-    echo "Crucible's infrastructure can't start: the ports above belong to something else" >&2
+    echo "Prill's infrastructure can't start: the ports above belong to something else" >&2
     echo "(another project's containers?). Stop it (e.g. docker stop <name>), then run make dev again." >&2
     exit 1
   fi

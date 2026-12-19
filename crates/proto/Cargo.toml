@@ -1,5 +1,5 @@
 [package]
-name = "crucible-proto"
+name = "prill-proto"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -8,10 +8,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crucible_common::id;
-use crucible_evalkit::template::{self, SampleFields};
-use crucible_proto::catalog::v1 as cat;
-use crucible_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
+use prill_common::id;
+use prill_evalkit::template::{self, SampleFields};
+use prill_proto::catalog::v1 as cat;
+use prill_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use tokio::sync::Notify;

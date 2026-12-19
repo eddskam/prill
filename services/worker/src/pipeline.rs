@@ -1,9 +1,9 @@
 //! One task, start to finish: call the model, score the answer, and build
 //! the result event. Never fails: every problem becomes a failure outcome.
 
-use crucible_evalkit::scorer;
-use crucible_proto::catalog::v1::{Provider, ScorerType};
-use crucible_proto::events::v1 as ev;
+use prill_evalkit::scorer;
+use prill_proto::catalog::v1::{Provider, ScorerType};
+use prill_proto::events::v1 as ev;
 
 use crate::provider::Providers;
 

@@ -4,8 +4,8 @@
 
 use std::time::Duration;
 
-use crucible_proto::catalog::v1 as pb;
-use crucible_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
+use prill_proto::catalog::v1 as pb;
+use prill_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::redis::Redis;
 use testcontainers_modules::testcontainers::core::{IntoContainerPort, WaitFor};
@@ -140,7 +140,7 @@ impl TestCatalog {
     /// Admins can't be created over the API, so tests insert one directly.
     /// Returns the caller and the login email (password `password123`).
     pub async fn admin(&self) -> (pb::Caller, String) {
-        let id = crucible_common::id::new_id();
+        let id = prill_common::id::new_id();
         let email = format!("admin-{id}@example.com");
         let hash = catalog::domain::password::hash("password123".into()).await.expect("hash");
         catalog::repo::users::insert(&self.pool, id, &email, &hash, "admin").await.expect("insert admin");
@@ -195,7 +195,7 @@ impl TestCatalog {
         self.client()
             .create_eval(pb::CreateEvalRequest {
                 caller: Some(caller.clone()),
-                name: format!("eval-{}", crucible_common::id::new_id()),
+                name: format!("eval-{}", prill_common::id::new_id()),
                 description: String::new(),
                 spec: Some(pb::EvalSpec {
                     dataset_version_id: dataset_version_id.into(),

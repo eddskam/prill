@@ -12,10 +12,10 @@ workspace = true
 anyhow = "1.0.105"
 chrono = { version = "0.4.46", default-features = false, features = ["std", "clock"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
-crucible-common = { version = "0.1.0", path = "../../crates/common" }
-crucible-evalkit = { version = "0.1.0", path = "../../crates/evalkit" }
-crucible-messaging = { version = "0.1.0", path = "../../crates/messaging" }
-crucible-proto = { version = "0.1.0", path = "../../crates/proto" }
+prill-common = { version = "0.1.0", path = "../../crates/common" }
+prill-evalkit = { version = "0.1.0", path = "../../crates/evalkit" }
+prill-messaging = { version = "0.1.0", path = "../../crates/messaging" }
+prill-proto = { version = "0.1.0", path = "../../crates/proto" }
 futures = "0.3.34"
 prost = "0.14.6"
 serde_json = "1.0.157"
@@ -30,6 +30,6 @@ tracing = "0.1.44"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 
 [dev-dependencies]
-crucible-testkit = { path = "../../crates/testkit" }
+prill-testkit = { path = "../../crates/testkit" }
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio"] }
 tokio = { version = "1.54.2", features = ["full"] }

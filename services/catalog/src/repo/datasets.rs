@@ -112,7 +112,7 @@ pub async fn insert_samples(
     samples: &[NewSample],
 ) -> sqlx::Result<()> {
     for batch in samples.chunks(SAMPLE_BATCH) {
-        let ids: Vec<Uuid> = batch.iter().map(|_| crucible_common::id::new_id()).collect();
+        let ids: Vec<Uuid> = batch.iter().map(|_| prill_common::id::new_id()).collect();
         let ordinals: Vec<i32> = batch.iter().map(|s| s.ordinal).collect();
         let inputs: Vec<String> = batch.iter().map(|s| s.input.clone()).collect();
         let expected: Vec<Option<String>> = batch.iter().map(|s| s.expected.clone()).collect();

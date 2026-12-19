@@ -1,5 +1,5 @@
 [package]
-name = "crucible-messaging"
+name = "prill-messaging"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

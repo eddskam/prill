@@ -1,4 +1,4 @@
-//! Crucible Results service: records every task result (from its own Kafka
+//! Prill Results service: records every task result (from its own Kafka
 //! consumer group), keeps per-model aggregates, and publishes live progress
 //! snapshots to Redis for the BFF to stream to browsers.
 

@@ -357,14 +357,14 @@ dependencies = [
  "catalog",
  "chrono",
  "clap",
- "crucible-common",
- "crucible-evalkit",
- "crucible-proto",
- "crucible-testkit",
  "futures",
  "jsonwebtoken",
  "mock-llm",
  "orchestrator",
+ "prill-common",
+ "prill-evalkit",
+ "prill-proto",
+ "prill-testkit",
  "prost",
  "redis",
  "reqwest",
@@ -596,12 +596,12 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
- "crucible-common",
- "crucible-evalkit",
- "crucible-proto",
  "futures",
  "hex",
  "object_store",
+ "prill-common",
+ "prill-evalkit",
+ "prill-proto",
  "serde",
  "serde_json",
  "sha2",
@@ -851,65 +851,6 @@ name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
-
-[[package]]
-name = "crucible-common"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "crucible-evalkit"
-version = "0.1.0"
-dependencies = [
- "jsonschema",
- "regex",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "crucible-messaging"
-version = "0.1.0"
-dependencies = [
- "prost",
- "rdkafka",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "crucible-proto"
-version = "0.1.0"
-dependencies = [
- "prost",
- "protox",
- "tonic",
- "tonic-prost",
- "tonic-prost-build",
-]
-
-[[package]]
-name = "crucible-testkit"
-version = "0.1.0"
-dependencies = [
- "catalog",
- "crucible-common",
- "crucible-proto",
- "sqlx",
- "testcontainers-modules",
- "tokio",
- "tokio-stream",
- "tonic",
-]
 
 [[package]]
 name = "crypto-bigint"
@@ -2464,9 +2405,9 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "clap",
- "crucible-common",
  "fastrand",
  "http-body-util",
+ "prill-common",
  "serde",
  "serde_json",
  "tokio",
@@ -2709,12 +2650,12 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
- "crucible-common",
- "crucible-evalkit",
- "crucible-messaging",
- "crucible-proto",
- "crucible-testkit",
  "futures",
+ "prill-common",
+ "prill-evalkit",
+ "prill-messaging",
+ "prill-proto",
+ "prill-testkit",
  "prost",
  "serde_json",
  "sqlx",
@@ -2971,6 +2912,65 @@ checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
 dependencies = [
  "proc-macro2",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "prill-common"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "prill-evalkit"
+version = "0.1.0"
+dependencies = [
+ "jsonschema",
+ "regex",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "prill-messaging"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "rdkafka",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "prill-proto"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "protox",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+]
+
+[[package]]
+name = "prill-testkit"
+version = "0.1.0"
+dependencies = [
+ "catalog",
+ "prill-common",
+ "prill-proto",
+ "sqlx",
+ "testcontainers-modules",
+ "tokio",
+ "tokio-stream",
+ "tonic",
 ]
 
 [[package]]
@@ -3506,11 +3506,11 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
- "crucible-common",
- "crucible-messaging",
- "crucible-proto",
- "crucible-testkit",
  "futures",
+ "prill-common",
+ "prill-messaging",
+ "prill-proto",
+ "prill-testkit",
  "prost",
  "redis",
  "sqlx",
@@ -5352,14 +5352,14 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "clap",
- "crucible-common",
- "crucible-evalkit",
- "crucible-messaging",
- "crucible-proto",
- "crucible-testkit",
  "fastrand",
  "futures",
  "mock-llm",
+ "prill-common",
+ "prill-evalkit",
+ "prill-messaging",
+ "prill-proto",
+ "prill-testkit",
  "proptest",
  "reqwest",
  "serde",

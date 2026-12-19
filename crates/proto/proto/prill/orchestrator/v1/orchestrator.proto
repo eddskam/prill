@@ -4,9 +4,9 @@ syntax = "proto3";
 //
 // Like the Catalog, the Orchestrator trusts the Caller the BFF forwards, so it
 // must only be reachable on the internal network.
-package crucible.orchestrator.v1;
+package prill.orchestrator.v1;
 
-import "crucible/catalog/v1/catalog.proto";
+import "prill/catalog/v1/catalog.proto";
 
 service OrchestratorService {
   // Validates and records the run, then returns at once (status PENDING).
@@ -31,7 +31,7 @@ enum RunStatus {
 }
 
 message CreateRunRequest {
-  crucible.catalog.v1.Caller caller = 1;
+  prill.catalog.v1.Caller caller = 1;
   string eval_id = 2;
   // 0 = latest version.
   uint32 eval_version = 3;
@@ -65,7 +65,7 @@ message Run {
 
 message RunModel {
   string provider_model_id = 1;
-  crucible.catalog.v1.Provider provider = 2;
+  prill.catalog.v1.Provider provider = 2;
   string model_name = 3;
   string display_name = 4;
   uint32 total = 5;
@@ -80,13 +80,13 @@ message RunDetail {
 }
 
 message GetRunRequest {
-  crucible.catalog.v1.Caller caller = 1;
+  prill.catalog.v1.Caller caller = 1;
   string run_id = 2;
 }
 
 message ListRunsRequest {
-  crucible.catalog.v1.Caller caller = 1;
-  crucible.catalog.v1.PageRequest page = 2;
+  prill.catalog.v1.Caller caller = 1;
+  prill.catalog.v1.PageRequest page = 2;
   // Optional filter.
   string eval_id = 3;
 }

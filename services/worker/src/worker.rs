@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use crucible_messaging::rdkafka::Message as _;
-use crucible_messaging::rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
-use crucible_messaging::rdkafka::producer::FutureProducer;
-use crucible_messaging::rdkafka::{Offset, TopicPartitionList};
-use crucible_proto::events::v1 as ev;
+use prill_messaging::rdkafka::Message as _;
+use prill_messaging::rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
+use prill_messaging::rdkafka::producer::FutureProducer;
+use prill_messaging::rdkafka::{Offset, TopicPartitionList};
+use prill_proto::events::v1 as ev;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -25,14 +25,9 @@ use crate::provider::{MessagesClient, Providers, RetryPolicy};
 
 pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Result<()> {
     let topics = [settings.topics.tasks.as_str(), settings.topics.results.as_str()];
-    crucible_messaging::ensure_topics(
-        &settings.brokers,
-        &topics,
-        settings.partitions,
-        Duration::from_secs(60),
-    )
-    .await
-    .context("creating Kafka topics")?;
+    prill_messaging::ensure_topics(&settings.brokers, &topics, settings.partitions, Duration::from_secs(60))
+        .await
+        .context("creating Kafka topics")?;
 
     let retry = RetryPolicy { max_attempts: settings.provider_max_attempts, ..RetryPolicy::default() };
     let pipeline = Arc::new(Pipeline {
@@ -42,13 +37,13 @@ pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Res
         },
         worker_id: settings.worker_id.clone(),
     });
-    let consumer = Arc::new(crucible_messaging::consumer(
+    let consumer = Arc::new(prill_messaging::consumer(
         &settings.brokers,
         &settings.consumer_group,
         &settings.worker_id,
     )?);
     consumer.subscribe(&[&settings.topics.tasks]).context("subscribing to tasks")?;
-    let producer = crucible_messaging::producer(&settings.brokers, &settings.worker_id)?;
+    let producer = prill_messaging::producer(&settings.brokers, &settings.worker_id)?;
     let tracker = Arc::new(Mutex::new(OffsetTracker::default()));
     let slots = Arc::new(Semaphore::new(settings.concurrency));
     let mut running = JoinSet::new();
@@ -73,7 +68,7 @@ pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Res
             }
         };
         let (topic, partition, offset) = (m.topic().to_owned(), m.partition(), m.offset());
-        let task = crucible_messaging::decode::<ev::EvalTask>(&m, crucible_messaging::EVAL_TASK_TYPE);
+        let task = prill_messaging::decode::<ev::EvalTask>(&m, prill_messaging::EVAL_TASK_TYPE);
         drop(m);
         tracker.lock().expect("tracker lock").start(partition, offset);
 
@@ -136,15 +131,15 @@ impl TaskContext {
         let result = self.pipeline.process(&task).await;
         let mut backoff = Duration::from_millis(200);
         loop {
-            let sent = crucible_messaging::publish(
+            let sent = prill_messaging::publish(
                 &self.producer,
                 &self.results_topic,
                 &result.run_id,
-                crucible_messaging::EVAL_RESULT_TYPE,
+                prill_messaging::EVAL_RESULT_TYPE,
                 &result,
             );
             let outcome = match sent {
-                Ok(delivery) => crucible_messaging::delivered(delivery).await,
+                Ok(delivery) => prill_messaging::delivered(delivery).await,
                 Err(e) => Err(e),
             };
             match outcome {

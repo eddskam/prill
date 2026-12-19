@@ -12,10 +12,10 @@ workspace = true
 anyhow = "1.0.105"
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
-crucible-common = { version = "0.1.0", path = "../../crates/common" }
-crucible-evalkit = { version = "0.1.0", path = "../../crates/evalkit" }
-crucible-messaging = { version = "0.1.0", path = "../../crates/messaging" }
-crucible-proto = { version = "0.1.0", path = "../../crates/proto" }
+prill-common = { version = "0.1.0", path = "../../crates/common" }
+prill-evalkit = { version = "0.1.0", path = "../../crates/evalkit" }
+prill-messaging = { version = "0.1.0", path = "../../crates/messaging" }
+prill-proto = { version = "0.1.0", path = "../../crates/proto" }
 fastrand = "2.5.0"
 futures = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
@@ -29,6 +29,6 @@ uuid = { version = "1.29.3", features = ["v7"] }
 
 [dev-dependencies]
 axum = "0.8.9"
-crucible-testkit = { path = "../../crates/testkit" }
+prill-testkit = { path = "../../crates/testkit" }
 mock-llm = { path = "../mock-llm" }
 proptest = "1.12.0"

@@ -1,11 +1,11 @@
 //! Validation of an eval's prompt template and scorer configuration.
 //!
-//! The rules live in `crucible-evalkit`, shared with the Orchestrator (which
+//! The rules live in `prill-evalkit`, shared with the Orchestrator (which
 //! renders templates) and Workers (which run scorers), so anything accepted
 //! here is guaranteed to run there. Scorer configs are re-serialised, so what
 //! we store is normalised with defaults filled in.
 
-use crucible_evalkit::{scorer, template};
+use prill_evalkit::{scorer, template};
 use serde_json::Value;
 use uuid::Uuid;
 

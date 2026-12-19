@@ -2,11 +2,11 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use clap::Parser;
-use crucible_messaging::Topics;
+use prill_messaging::Topics;
 
 /// Results service configuration, from flags or environment variables.
 #[derive(Debug, Clone, Parser)]
-#[command(name = "results", about = "Crucible Results service (gRPC)")]
+#[command(name = "results", about = "Prill Results service (gRPC)")]
 pub struct Config {
     #[arg(long, env = "RESULTS_GRPC_ADDR", default_value = "127.0.0.1:51053")]
     pub grpc_addr: SocketAddr,
@@ -48,7 +48,7 @@ impl Settings {
         Settings {
             brokers: brokers.into(),
             topics: Topics::default(),
-            partitions: crucible_messaging::DEFAULT_PARTITIONS,
+            partitions: prill_messaging::DEFAULT_PARTITIONS,
             consumer_group: "results".into(),
             redis_url: redis_url.into(),
             publish_interval: Duration::from_millis(250),

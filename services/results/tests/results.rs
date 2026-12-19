@@ -4,11 +4,11 @@
 
 use std::time::Duration;
 
-use crucible_proto::catalog::v1 as cat;
-use crucible_proto::events::v1 as ev;
-use crucible_proto::results::v1 as pb;
-use crucible_proto::results::v1::results_service_client::ResultsServiceClient;
-use crucible_testkit::{TestPostgres, TestRedis, TestRedpanda, eventually};
+use prill_proto::catalog::v1 as cat;
+use prill_proto::events::v1 as ev;
+use prill_proto::results::v1 as pb;
+use prill_proto::results::v1::results_service_client::ResultsServiceClient;
+use prill_testkit::{TestPostgres, TestRedis, TestRedpanda, eventually};
 use prost::Message as _;
 use tokio_util::sync::CancellationToken;
 use tonic::Code;
@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 struct Stack {
     client: ResultsServiceClient<Channel>,
-    producer: crucible_messaging::rdkafka::producer::FutureProducer,
+    producer: prill_messaging::rdkafka::producer::FutureProducer,
     redis: TestRedis,
     shutdown: CancellationToken,
     server: tokio::task::JoinHandle<anyhow::Result<()>>,
@@ -42,22 +42,21 @@ impl Stack {
             ResultsServiceClient::connect(format!("http://{addr}")).await.ok()
         })
         .await;
-        let producer = crucible_messaging::producer(&kafka.brokers, "test").unwrap();
+        let producer = prill_messaging::producer(&kafka.brokers, "test").unwrap();
         Stack { client, producer, redis, shutdown, server, _pg: pg, _kafka: kafka }
     }
 
     async fn send<M: prost::Message>(&self, topic: &str, key: &str, kind: &'static str, msg: &M) {
-        let sent = crucible_messaging::publish(&self.producer, topic, key, kind, msg).unwrap();
-        crucible_messaging::delivered(sent).await.unwrap();
+        let sent = prill_messaging::publish(&self.producer, topic, key, kind, msg).unwrap();
+        prill_messaging::delivered(sent).await.unwrap();
     }
 
     async fn result(&self, r: &ev::EvalResult) {
-        self.send(crucible_messaging::RESULTS_TOPIC, &r.run_id, crucible_messaging::EVAL_RESULT_TYPE, r)
-            .await;
+        self.send(prill_messaging::RESULTS_TOPIC, &r.run_id, prill_messaging::EVAL_RESULT_TYPE, r).await;
     }
 
     async fn run_event(&self, e: &ev::RunEvent) {
-        self.send(crucible_messaging::RUNS_TOPIC, &e.run_id, crucible_messaging::RUN_EVENT_TYPE, e).await;
+        self.send(prill_messaging::RUNS_TOPIC, &e.run_id, prill_messaging::RUN_EVENT_TYPE, e).await;
     }
 
     async fn progress(&self, caller: &cat::Caller, run: Uuid) -> Result<pb::RunProgress, tonic::Status> {
@@ -281,7 +280,7 @@ async fn progress_is_published_as_coalesced_snapshots() {
 
     let client = redis::Client::open(s.redis.url.as_str()).unwrap();
     let (mut sink, mut stream) = client.get_async_pubsub().await.unwrap().split();
-    sink.subscribe(crucible_common::progress::channel(run)).await.unwrap();
+    sink.subscribe(prill_common::progress::channel(run)).await.unwrap();
 
     s.run_event(&started(run, &owner, N, &[(model, "mock-a", 0, 0)])).await;
     let results: Vec<_> = (0..N).map(|i| scored(run, model, i, i % 4 != 0, 20)).collect();

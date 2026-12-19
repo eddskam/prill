@@ -2,11 +2,11 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use clap::Parser;
-use crucible_messaging::Topics;
+use prill_messaging::Topics;
 
 /// Orchestrator configuration, from flags or environment variables.
 #[derive(Debug, Clone, Parser)]
-#[command(name = "orchestrator", about = "Crucible Orchestrator service (gRPC)")]
+#[command(name = "orchestrator", about = "Prill Orchestrator service (gRPC)")]
 pub struct Config {
     #[arg(long, env = "ORCH_GRPC_ADDR", default_value = "127.0.0.1:51052")]
     pub grpc_addr: SocketAddr,
@@ -56,7 +56,7 @@ impl Settings {
             catalog_url: catalog_url.into(),
             brokers: brokers.into(),
             topics: Topics::default(),
-            partitions: crucible_messaging::DEFAULT_PARTITIONS,
+            partitions: prill_messaging::DEFAULT_PARTITIONS,
             consumer_group: "orchestrator".into(),
             relay_batch: 500,
             expand_page: 100,
