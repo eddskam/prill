@@ -14,7 +14,7 @@ catalog = { version = "0.1.0", path = "../../services/catalog" }
 prill-common = { version = "0.1.0", path = "../common" }
 prill-proto = { version = "0.1.0", path = "../proto" }
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio"] }
-testcontainers-modules = { version = "0.15.0", features = ["postgres", "redis"] }
+testcontainers-modules = { version = "0.16.0", features = ["postgres", "redis"] }
 tokio = { version = "1.54.2", features = ["full"] }
 tokio-stream = "0.1.19"
 tonic = "0.14.10"

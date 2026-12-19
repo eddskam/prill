@@ -36,6 +36,6 @@ uuid = { version = "1.29.3", features = ["v7", "serde"] }
 [dev-dependencies]
 futures = "0.3.34"
 serde_json = "1.0.157"
-testcontainers-modules = { version = "0.15.0", features = ["postgres", "redis"] }
+testcontainers-modules = { version = "0.16.0", features = ["postgres", "redis"] }
 tokio-stream = { version = "0.1.19", features = ["net"] }
 uuid = "1.29.3"
