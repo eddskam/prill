@@ -18,6 +18,12 @@ updates:
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
+    ignore:
+      # typescript-eslint doesn't support TypeScript 7 yet (its peer range
+      # stops at 6.0.x), so a TS 7 PR can't even install. Remove this once
+      # a typescript-eslint release accepts TypeScript 7.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     commit-message: { prefix: "chore(deps)" }
 
   # Keeps the commit SHAs the workflows pin actions to up to date.
