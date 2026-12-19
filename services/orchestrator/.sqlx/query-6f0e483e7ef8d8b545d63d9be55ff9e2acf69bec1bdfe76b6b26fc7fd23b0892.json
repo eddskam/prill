@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO runs (id, owner_id, owner_role, eval_id, eval_name, eval_version, eval_version_id,\n                             dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,\n                             max_output_tokens, sample_count, model_count, total_tasks, judge)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14::int4 * $15::int4, $16)\n           RETURNING *",
+  "query": "INSERT INTO runs (id, owner_id, owner_role, eval_id, eval_name, eval_version, eval_version_id,\n                             dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,\n                             max_output_tokens, sample_count, model_count, total_tasks, judge, trace_parent)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14::int4 * $15::int4, $16, $17)\n           RETURNING *",
   "describe": {
     "columns": [
       {
@@ -321,6 +321,17 @@
             "name": "judge"
           }
         }
+      },
+      {
+        "ordinal": 29,
+        "name": "trace_parent",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "trace_parent"
+          }
+        }
       }
     ],
     "parameters": {
@@ -340,7 +351,8 @@
         "Int4",
         "Int4",
         "Int4",
-        "Jsonb"
+        "Jsonb",
+        "Text"
       ]
     },
     "nullable": [
@@ -372,8 +384,9 @@
       true,
       false,
       true,
+      true,
       true
     ]
   },
-  "hash": "d86246d45ef3ae15a1512945ac73b1386ea43466e66aab0a521311444efdb5eb"
+  "hash": "6f0e483e7ef8d8b545d63d9be55ff9e2acf69bec1bdfe76b6b26fc7fd23b0892"
 }

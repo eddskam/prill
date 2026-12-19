@@ -28,7 +28,7 @@ struct Config {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    prill_common::telemetry::init("mock-llm");
+    let _telemetry = prill_common::telemetry::init("mock-llm");
     let cfg = Config::parse();
     let behaviour = Behaviour {
         accuracy: cfg.accuracy.clamp(0.0, 1.0),

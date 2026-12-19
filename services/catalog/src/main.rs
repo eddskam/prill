@@ -10,8 +10,9 @@ use clap::Parser;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    prill_common::telemetry::init("catalog");
+    let _telemetry = prill_common::telemetry::init("catalog");
     let cfg = Config::parse();
+    prill_common::telemetry::serve_metrics("catalog", cfg.metrics_addr);
 
     let pool =
         server::connect(&cfg.database_url, cfg.db_max_connections).await.context("connecting to Postgres")?;

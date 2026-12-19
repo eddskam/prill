@@ -321,6 +321,17 @@
             "name": "judge"
           }
         }
+      },
+      {
+        "ordinal": 29,
+        "name": "trace_parent",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "trace_parent"
+          }
+        }
       }
     ],
     "parameters": {
@@ -357,6 +368,7 @@
       true,
       true,
       false,
+      true,
       true,
       true
     ]

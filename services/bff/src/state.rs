@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use prill_common::telemetry::TracedChannel;
 use prill_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
 use prill_proto::orchestrator::v1::orchestrator_service_client::OrchestratorServiceClient;
 use prill_proto::results::v1::results_service_client::ResultsServiceClient;
@@ -9,14 +10,15 @@ use crate::auth::JwtKeys;
 use crate::hub::ProgressHub;
 
 /// Shared by every handler. Cloning is cheap: each gRPC client multiplexes
-/// all requests over one HTTP/2 connection.
+/// all requests over one HTTP/2 connection. The clients send the caller's
+/// trace context along; the bare channels are for health checks.
 #[derive(Clone)]
 pub struct AppState {
-    pub catalog: CatalogServiceClient<Channel>,
+    pub catalog: CatalogServiceClient<TracedChannel>,
     pub catalog_channel: Channel,
-    pub orchestrator: OrchestratorServiceClient<Channel>,
+    pub orchestrator: OrchestratorServiceClient<TracedChannel>,
     pub orchestrator_channel: Channel,
-    pub results: ResultsServiceClient<Channel>,
+    pub results: ResultsServiceClient<TracedChannel>,
     pub results_channel: Channel,
     /// Live progress fan-out (one Redis connection per BFF).
     pub progress: ProgressHub,

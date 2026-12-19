@@ -76,7 +76,9 @@ start orchestrator ./target/debug/orchestrator
 start results ./target/debug/results
 start bff ./target/debug/bff
 for i in $(seq 1 "$WORKERS"); do
-  start "worker-$i" env WORKER_ID="chaos-worker-$i" WORKER_CONCURRENCY="$CONCURRENCY" ./target/debug/worker
+  # Each Worker serves its metrics on its own port: 9105, 9115, 9125, ...
+  start "worker-$i" env WORKER_ID="chaos-worker-$i" WORKER_CONCURRENCY="$CONCURRENCY" \
+    WORKER_METRICS_ADDR="127.0.0.1:$((9105 + 10 * (i - 1)))" ./target/debug/worker
   workers+=($!)
 done
 for _ in $(seq 1 120); do

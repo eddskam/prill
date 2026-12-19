@@ -140,6 +140,8 @@ impl Sweeper {
             } else {
                 tracing::warn!(task_id = %t.id, run_id = %t.run_id, next_attempt = t.attempt, "lease expired; retrying task");
             }
+            let outcome = if t.dead_lettered { "dead_lettered" } else { "retried" };
+            metrics::counter!("prill_leases_expired_total", "outcome" => outcome).increment(1);
         }
         if !swept.is_empty() {
             self.relay_wakeup.notify_one();

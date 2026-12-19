@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE run_models SET\n             passed = passed + $3, failed = failed + $4, errored = errored + $5,\n             score_sum = score_sum + $6, input_tokens = input_tokens + $7, output_tokens = output_tokens + $8,\n             judge_input_tokens = judge_input_tokens + $9, judge_output_tokens = judge_output_tokens + $10\n           WHERE run_id = $1 AND provider_model_id = $2\n           RETURNING display_name, price_in_micros_per_mtok, price_out_micros_per_mtok",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "price_in_micros_per_mtok",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "price_in_micros_per_mtok"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "price_out_micros_per_mtok",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "price_out_micros_per_mtok"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Float8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "6f08c361aee347c27355a009ddf33a805e85a0198b86fbf51cf06b447e44d682"
+}

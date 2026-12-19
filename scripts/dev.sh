@@ -7,6 +7,12 @@ cd "$(dirname "$0")/.."
 
 if [[ -f .env ]]; then
   set -a; source .env; set +a
+  # Settings added to .env.example since this .env was copied from it.
+  missing=$(comm -23 <(grep -oE '^[A-Z_]+=' .env.example | sort -u) <(grep -oE '^[A-Z_]+=' .env | sort -u) | tr -d = | tr '\n' ' ')
+  if [[ -n $missing ]]; then
+    echo "note: .env lacks settings that .env.example now has: $missing" >&2
+    echo "      (copy them over to use them; see .env.example)" >&2
+  fi
 fi
 
 SERVICES=(mock-llm catalog orchestrator worker results bff)
@@ -98,7 +104,10 @@ echo "catalog:      gRPC on ${CATALOG_GRPC_ADDR:-127.0.0.1:51051}"
 echo "orchestrator: gRPC on ${ORCH_GRPC_ADDR:-127.0.0.1:51052}"
 echo "results:      gRPC on ${RESULTS_GRPC_ADDR:-127.0.0.1:51053}"
 echo "mock-llm:     http://${MOCK_LLM_ADDR:-127.0.0.1:8090}"
-echo "kafka ui:     http://localhost:18080  (Ctrl-C stops everything)"
+echo "kafka ui:     http://localhost:18080"
+echo "traces:       http://localhost:16686  (Jaeger)"
+echo "dashboards:   http://localhost:13000  (Grafana; metrics in Prometheus at :19090)"
+echo "(Ctrl-C stops everything)"
 
 # Exit as soon as any service dies, taking the others down with it.
 # (A polling loop rather than `wait -n`, which macOS's bash 3.2 lacks.)

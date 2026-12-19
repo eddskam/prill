@@ -8,6 +8,10 @@ use prill_messaging::Topics;
 #[derive(Debug, Clone, Parser)]
 #[command(name = "orchestrator", about = "Prill Orchestrator service (gRPC)")]
 pub struct Config {
+    /// Where to serve Prometheus metrics (`/metrics`). Unset: none.
+    #[arg(long, env = "ORCH_METRICS_ADDR")]
+    pub metrics_addr: Option<SocketAddr>,
+
     #[arg(long, env = "ORCH_GRPC_ADDR", default_value = "127.0.0.1:51052")]
     pub grpc_addr: SocketAddr,
 

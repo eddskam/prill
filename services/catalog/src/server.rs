@@ -31,6 +31,8 @@ pub async fn serve(
     health_reporter.set_serving::<CatalogServiceServer<CatalogGrpc>>().await;
 
     tonic::transport::Server::builder()
+        .trace_fn(prill_common::telemetry::grpc_server_span)
+        .layer(prill_common::telemetry::GrpcMetricsLayer)
         .add_service(health_service)
         .add_service(CatalogServiceServer::new(service))
         .serve_with_incoming_shutdown(TcpListenerStream::new(listener), shutdown)

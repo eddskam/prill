@@ -127,6 +127,49 @@ echo "$JSUM" | jq -e '.progress.state == "completed" and .judge.cost_micros > 0 
   || { echo "the judged run didn't complete with its judge's cost" >&2; exit 1; }
 call "$BASE/runs/$JRUN_ID/results?limit=2" | jq -r '.items[] | "  #\(.sample_ordinal) got \(.output)  judge: \(.score_detail)"'
 
+step "one trace follows the run: BFF -> Orchestrator -> Catalog -> Worker -> Results (Jaeger)"
+JAEGER="${JAEGER_URL:-http://localhost:16686}"
+if ! services=$(curl -fsS "$JAEGER/api/v3/services" 2>/dev/null) \
+  || ! jq -e '.services | index("orchestrator")' <<<"$services" >/dev/null; then
+  echo "  skipped: Jaeger isn't at $JAEGER, or the services don't export traces (OTEL_EXPORTER_OTLP_ENDPOINT)"
+else
+  want='["bff","catalog","orchestrator","results","worker"]'
+  attrs=$(jq -rn --arg id "$RUN_ID" '{"prill.run_id": $id} | tojson | @uri')
+  trace="" got="[]"
+  # Spans are exported in batches every few seconds.
+  for _ in $(seq 1 30); do
+    window=$(jq -rn '"query.start_time_min=\(now - 1800 | strftime("%Y-%m-%dT%H:%M:%SZ"))&query.start_time_max=\(now + 60 | strftime("%Y-%m-%dT%H:%M:%SZ"))"')
+    trace=$(curl -fsS "$JAEGER/api/v3/traces?query.service_name=orchestrator&query.operation_name=expand%20run&query.attributes=$attrs&query.search_depth=5&$window" 2>/dev/null \
+      | jq -r '[.result.resourceSpans[]?.scopeSpans[].spans[].traceId][0] // empty') || trace=""
+    if [[ -n $trace ]]; then
+      spans=$(curl -fsS "$JAEGER/api/v3/traces/$trace")
+      got=$(jq -c '[.result.resourceSpans[].resource.attributes[] | select(.key == "service.name") | .value.stringValue] | unique' <<<"$spans")
+      jq -e --argjson want "$want" '. as $got | $want - $got == []' <<<"$got" >/dev/null && break
+    fi
+    sleep 1
+  done
+  [[ -n $trace ]] || { echo "no trace in Jaeger for run $RUN_ID" >&2; exit 1; }
+  jq -e --argjson want "$want" '. as $got | $want - $got == []' <<<"$got" >/dev/null \
+    || { echo "trace $trace reaches only $got; expected $want" >&2; exit 1; }
+  n=$(jq '[.result.resourceSpans[].scopeSpans[].spans[]] | length' <<<"$spans")
+  echo "  trace $trace: $n spans across $(jq -r 'join(", ")' <<<"$got")"
+  echo "  open it: $JAEGER/trace/$trace"
+fi
+
+step "every service serves metrics for Prometheus"
+if ! curl -fsS "http://127.0.0.1:9101/metrics" >/dev/null 2>&1; then
+  echo "  skipped: nothing on :9101 (set the *_METRICS_ADDR settings from .env.example)"
+else
+  for check in bff:9101:http_server_requests_total catalog:9102:rpc_server_requests_total \
+    orchestrator:9103:prill_tasks_published_total results:9104:prill_results_recorded_total \
+    worker:9105:prill_worker_tasks_total; do
+    IFS=: read -r name port metric <<<"$check"
+    curl -fsS "http://127.0.0.1:$port/metrics" | grep -q "^$metric" \
+      || { echo "$name (:$port) doesn't report $metric" >&2; exit 1; }
+    printf '  %-13s :%s  %s\n' "$name" "$port" "$metric"
+  done
+fi
+
 step "errors use one JSON shape"
 curl -sS -b "$JAR" "$BASE/datasets/00000000-0000-7000-8000-000000000000" | jq -c .
 

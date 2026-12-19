@@ -1,5 +1,6 @@
 # Local infrastructure for Prill. Services (catalog, bff, ...) run on the
 # host with `cargo run` during development; they get containers on Day 13.
+# Jaeger, Prometheus and Grafana watch those services (see ADR 0011).
 name: prill
 
 services:
@@ -87,8 +88,67 @@ services:
       seaweedfs: { condition: service_healthy }
     restart: "no"
 
+  # Traces: the services send OTLP to :14317; the UI is on :16686. Spans
+  # are kept in memory, so they go when the container does.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "16686:16686"
+      - "14317:4317"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:16686/ || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # Metrics: scrapes the services on the host and Redpanda.
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    ports: ["19090:9090"]
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    # The services run on the host (until Day 13).
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9090/-/ready || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # Dashboards on :13000, open without signing in (development only).
+  grafana:
+    image: grafana/grafana:13.3.3
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_SECURITY_ADMIN_PASSWORD: prill-dev-grafana
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/prill-overview.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    ports: ["13000:3000"]
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      prometheus: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:3000/api/health || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
 volumes:
   pg-data:
   redpanda-data:
   redis-data:
   seaweed-data:
+  prometheus-data:
+  grafana-data:

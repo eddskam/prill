@@ -2,15 +2,16 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, Request};
+use axum::extract::{DefaultBodyLimit, MatchedPath, Request};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{get, post};
+use prill_common::telemetry::{self, traced};
 use prill_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
 use prill_proto::orchestrator::v1::orchestrator_service_client::OrchestratorServiceClient;
 use prill_proto::results::v1::results_service_client::ResultsServiceClient;
@@ -19,6 +20,7 @@ use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetReques
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
+use tracing::Span;
 
 use crate::auth::JwtKeys;
 use crate::config::Config;
@@ -44,11 +46,11 @@ pub fn state(cfg: &Config) -> anyhow::Result<AppState> {
     let results = channel(&cfg.results_url)?;
     let redis = redis::Client::open(cfg.redis_url.as_str())?;
     Ok(AppState {
-        catalog: CatalogServiceClient::new(catalog.clone()),
+        catalog: CatalogServiceClient::new(traced(catalog.clone())),
         catalog_channel: catalog,
-        orchestrator: OrchestratorServiceClient::new(orchestrator.clone()),
+        orchestrator: OrchestratorServiceClient::new(traced(orchestrator.clone())),
         orchestrator_channel: orchestrator,
-        results: ResultsServiceClient::new(results.clone()),
+        results: ResultsServiceClient::new(traced(results.clone())),
         results_channel: results,
         progress: ProgressHub::start(redis),
         jwt: JwtKeys::new(&cfg.jwt_secret, Duration::from_secs(cfg.jwt_ttl_secs))?,
@@ -89,6 +91,55 @@ async fn cache_headers(req: Request, next: Next) -> Response {
     res
 }
 
+/// The span for one API request: a child of the caller's span if it sent
+/// a `traceparent`. Health checks and the web app's files get none.
+fn request_span(req: &axum::http::Request<axum::body::Body>) -> Span {
+    let path = req.uri().path();
+    if !path.starts_with("/api/") {
+        return Span::none();
+    }
+    let id = req.headers().get(&REQUEST_ID).and_then(|v| v.to_str().ok()).unwrap_or("-");
+    let span = tracing::info_span!(
+        "http request",
+        otel.name = %format!("{} {path}", req.method()),
+        otel.kind = "server",
+        http.request.method = %req.method(),
+        url.path = %path,
+        http.route = tracing::field::Empty,
+        http.response.status_code = tracing::field::Empty,
+        request_id = %id,
+        trace_id = tracing::field::Empty,
+    );
+    match req.headers().get(telemetry::TRACEPARENT).and_then(|v| v.to_str().ok()) {
+        Some(tp) => telemetry::set_parent(&span, tp),
+        None => telemetry::record_trace_id(&span),
+    }
+    span
+}
+
+/// Names the request's span after its route (`GET /api/v1/runs/{id}`, not
+/// the run's id), and records `http_server_requests_total` and
+/// `http_server_duration_seconds` by route. For an event stream the
+/// duration is the time to its first byte.
+async fn observe(matched: MatchedPath, req: Request, next: Next) -> Response {
+    let method = req.method().to_string();
+    let route = matched.as_str().to_owned();
+    Span::current().record("otel.name", format!("{method} {route}")).record("http.route", route.as_str());
+    let started = Instant::now();
+    let res = next.run(req).await;
+    let status = res.status().as_u16().to_string();
+    metrics::counter!(
+        "http_server_requests_total",
+        "method" => method.clone(),
+        "route" => route.clone(),
+        "status" => status,
+    )
+    .increment(1);
+    metrics::histogram!("http_server_duration_seconds", "method" => method, "route" => route)
+        .record(started.elapsed().as_secs_f64());
+    res
+}
+
 /// The whole app. `web_dir`, when set, is the built web app to serve at `/`.
 pub fn router(state: AppState, request_timeout: Duration, web_dir: Option<&Path>) -> Router {
     // Multipart framing adds a little on top of the file itself.
@@ -117,6 +168,8 @@ pub fn router(state: AppState, request_timeout: Duration, web_dir: Option<&Path>
         .route("/runs/{id}/summary", get(runs::summary))
         .route("/runs/{id}/results", get(runs::results))
         .route("/runs/{id}/events", get(runs::events))
+        // Every matched route is counted and timed, and names its span.
+        .route_layer(middleware::from_fn(observe))
         // Unknown API paths are JSON 404s, never the web app's index page.
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such endpoint") });
 
@@ -137,9 +190,10 @@ pub fn router(state: AppState, request_timeout: Duration, web_dir: Option<&Path>
         // Outermost first: assign an ID, log with it, echo it back.
         .layer(TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, request_timeout))
         .layer(PropagateRequestIdLayer::new(REQUEST_ID))
-        .layer(TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<_>| {
-            let id = req.headers().get(&REQUEST_ID).and_then(|v| v.to_str().ok()).unwrap_or("-");
-            tracing::info_span!("http", method = %req.method(), path = %req.uri().path(), request_id = %id)
-        }))
+        .layer(TraceLayer::new_for_http().make_span_with(request_span).on_response(
+            |res: &Response, _latency: Duration, span: &Span| {
+                span.record("http.response.status_code", res.status().as_u16());
+            },
+        ))
         .layer(SetRequestIdLayer::new(REQUEST_ID, MakeRequestUuid))
 }

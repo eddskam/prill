@@ -1,7 +1,7 @@
 # Prill developer commands. Run `make help` for the list.
 
 COMPOSE := docker compose -f deploy/docker-compose.yml
-INFRA   := postgres redpanda redpanda-console redis seaweedfs
+INFRA   := postgres redpanda redpanda-console redis seaweedfs jaeger prometheus grafana
 CATALOG_DB ?= postgres://catalog:catalog_dev@localhost:15432/catalog
 ORCH_DB    ?= postgres://orchestrator:orchestrator_dev@localhost:15432/orchestrator
 RESULTS_DB ?= postgres://results:results_dev@localhost:15432/results

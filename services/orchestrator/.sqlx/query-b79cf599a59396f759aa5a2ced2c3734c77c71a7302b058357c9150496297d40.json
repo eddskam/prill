@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT count(*) FROM tasks WHERE status = 'pending') AS \"pending!\",\n                  (SELECT count(*) FROM tasks WHERE status = 'queued') AS \"queued!\",\n                  (SELECT count(*) FROM runs WHERE status IN ('pending', 'expanding', 'running')) AS \"active_runs!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "pending!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "queued!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "active_runs!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "b79cf599a59396f759aa5a2ced2c3734c77c71a7302b058357c9150496297d40"
+}

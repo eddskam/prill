@@ -6,8 +6,9 @@ use clap::Parser;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    prill_common::telemetry::init("bff");
+    let _telemetry = prill_common::telemetry::init("bff");
     let cfg = Config::parse();
+    prill_common::telemetry::serve_metrics("bff", cfg.metrics_addr);
 
     let state = bff::app::state(&cfg)?;
     let app = bff::app::router(state, Duration::from_secs(cfg.request_timeout_secs), cfg.web_dir.as_deref());

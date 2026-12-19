@@ -13,6 +13,12 @@
 //! queued at a time, and a batch takes runs' oldest tasks in turn (see
 //! [`repo::claim_pending_tasks`]). Finished tasks wake the relay to refill.
 //!
+//! Each task is published inside the trace of the request that created its
+//! run, so one trace follows a run from `POST /runs` to its results. Only
+//! the first [`TRACED_TASKS_PER_RUN`] or so join it; later tasks each start
+//! a trace of their own with a link back, which keeps a 30,000-task run from
+//! becoming one trace too large to open.
+//!
 //! A batch is claimed with `FOR UPDATE SKIP LOCKED` and stays locked while
 //! it is published, so a second relay never sends the same batch. A crash
 //! after Kafka acknowledged a task but before it was marked queued means the
@@ -22,11 +28,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use prill_common::telemetry;
 use prill_messaging::rdkafka::producer::{DeliveryFuture, FutureProducer};
 use prill_proto::events::v1 as ev;
 use sqlx::PgPool;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::flags::CancelFlags;
@@ -35,6 +43,40 @@ use crate::repo::{self, JudgeModel, OutboxRow, RunEventRow};
 
 /// `worker_id` on the results the Orchestrator writes itself.
 pub const ORCHESTRATOR_WORKER_ID: &str = "orchestrator";
+
+/// About how many of a run's tasks join the run's own trace: whole samples
+/// (every model's task for them), counted from the first.
+pub const TRACED_TASKS_PER_RUN: i64 = 200;
+
+/// Whether the task for `sample_ordinal` sits inside its run's trace (as
+/// opposed to a trace of its own that links to it).
+pub fn joins_run_trace(sample_ordinal: i32, model_count: i32) -> bool {
+    i64::from(sample_ordinal) * i64::from(model_count.max(1)) < TRACED_TASKS_PER_RUN
+}
+
+/// The span a task is published in: a child of its run's trace, or a new
+/// trace linked to it.
+fn publish_span(row: &OutboxRow, topic: &str) -> tracing::Span {
+    let span = tracing::info_span!(
+        "publish task",
+        otel.name = %format!("{topic} publish"),
+        otel.kind = "producer",
+        messaging.system = "kafka",
+        messaging.destination.name = %topic,
+        prill.run_id = %row.run_id,
+        prill.task_id = %row.id,
+        prill.attempt = row.attempt,
+        trace_id = tracing::field::Empty,
+    );
+    if let Some(tp) = &row.trace_parent {
+        if joins_run_trace(row.sample_ordinal, row.model_count) {
+            telemetry::set_parent(&span, tp);
+        } else {
+            telemetry::add_link(&span, tp);
+        }
+    }
+    span
+}
 
 pub struct Relay {
     pub pool: PgPool,
@@ -82,7 +124,9 @@ impl Relay {
 
         let mut in_flight = Vec::with_capacity(rows.len());
         for row in &rows {
-            match self.send(row) {
+            // The messages carry this span's trace context to the Workers.
+            let span = publish_span(row, &self.topic);
+            match span.in_scope(|| self.send(row)) {
                 Ok(deliveries) => in_flight.push((row.id, deliveries)),
                 Err(e) => tracing::warn!(task_id = %row.id, error = %e, "could not enqueue task"),
             }
@@ -106,6 +150,7 @@ impl Relay {
         tx.commit().await?;
         if !acked.is_empty() {
             tracing::debug!(published = acked.len(), "tasks queued");
+            metrics::counter!("prill_tasks_published_total").increment(acked.len() as u64);
         }
         Ok(acked.len())
     }
@@ -126,6 +171,7 @@ impl Relay {
             return Ok(vec![d]);
         };
         tracing::warn!(task_id = %row.id, run_id = %row.run_id, attempts = row.attempt, %reason, "dead-lettering task");
+        metrics::counter!("prill_tasks_dead_lettered_total").increment(1);
         let attempts = row.attempt.to_string();
         let letter = prill_messaging::publish_with_headers(
             &self.producer,
@@ -187,12 +233,23 @@ impl Relay {
         }
         let mut in_flight = Vec::with_capacity(rows.len());
         for row in &rows {
-            let Some(outgoing) = run_event(&mut tx, row).await? else {
+            let Some((outgoing, trace_parent)) = run_event(&mut tx, row).await? else {
                 tracing::warn!(run_id = %row.run_id, kind = %row.kind, "run event has nothing to describe; dropping");
                 in_flight.push((row.id, None));
                 continue;
             };
             let key = row.run_id.to_string();
+            let span = tracing::info_span!(
+                "publish run event",
+                otel.kind = "producer",
+                messaging.system = "kafka",
+                prill.run_id = %row.run_id,
+                prill.event = %row.kind,
+            );
+            if let Some(tp) = &trace_parent {
+                telemetry::set_parent(&span, tp);
+            }
+            let _entered = span.enter();
             let sent = match &outgoing {
                 Outgoing::Lifecycle(event) => prill_messaging::publish(
                     &self.producer,
@@ -204,7 +261,7 @@ impl Relay {
                 Outgoing::Control(control) => {
                     // Workers stop picking up the run's tasks; the marker
                     // below is what actually closes the run.
-                    self.flags.set_cancelled(row.run_id).await;
+                    self.flags.set_cancelled(row.run_id).instrument(span.clone()).await;
                     prill_messaging::publish(
                         &self.producer,
                         &self.results_topic,
@@ -214,6 +271,7 @@ impl Relay {
                     )
                 }
             };
+            drop(_entered);
             match sent {
                 Ok(delivery) => in_flight.push((row.id, Some(delivery))),
                 Err(e) => tracing::warn!(run_id = %row.run_id, error = %e, "could not enqueue run event"),
@@ -247,22 +305,24 @@ enum Outgoing {
     Control(ev::RunControl),
 }
 
-/// Builds a run event from the run's rows. Everything read is fixed by the
-/// time the event exists (models and prices at creation; outcome at the end).
+/// Builds a run event from the run's rows, with the run's trace context.
+/// Everything read is fixed by the time the event exists (models and
+/// prices at creation; outcome at the end).
 async fn run_event(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     row: &RunEventRow,
-) -> sqlx::Result<Option<Outgoing>> {
+) -> sqlx::Result<Option<(Outgoing, Option<String>)>> {
     let Some(run) = repo::get_run(&mut **tx, row.run_id, None).await? else {
         return Ok(None);
     };
     let total_tasks = u32::try_from(run.total_tasks).unwrap_or(0);
     if row.kind == "cancel" {
-        return Ok(Some(Outgoing::Control(ev::RunControl {
+        let control = Outgoing::Control(ev::RunControl {
             run_id: run.id.to_string(),
             occurred_at_ms: row.created_at.timestamp_millis(),
             control: Some(ev::run_control::Control::Cancelled(ev::RunCancelled {})),
-        })));
+        });
+        return Ok(Some((control, run.trace_parent)));
     }
     let event = match row.kind.as_str() {
         "started" => {
@@ -314,11 +374,12 @@ async fn run_event(
         }
         _ => return Ok(None),
     };
-    Ok(Some(Outgoing::Lifecycle(Box::new(ev::RunEvent {
+    let lifecycle = Outgoing::Lifecycle(Box::new(ev::RunEvent {
         run_id: run.id.to_string(),
         occurred_at_ms: row.created_at.timestamp_millis(),
         event: Some(event),
-    }))))
+    }));
+    Ok(Some((lifecycle, run.trace_parent.clone())))
 }
 
 pub fn to_event(row: &OutboxRow) -> ev::EvalTask {
@@ -357,4 +418,22 @@ pub fn to_event(row: &OutboxRow) -> ev::EvalTask {
 
 fn limit(n: i32) -> u32 {
     u32::try_from(n).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::joins_run_trace;
+
+    #[test]
+    fn only_a_runs_first_two_hundred_or_so_tasks_join_its_trace() {
+        // One model: samples 0..199 join.
+        assert!(joins_run_trace(0, 1));
+        assert!(joins_run_trace(199, 1));
+        assert!(!joins_run_trace(200, 1));
+        // Four models: 50 whole samples, 200 tasks.
+        assert!(joins_run_trace(49, 4));
+        assert!(!joins_run_trace(50, 4));
+        // A bad model count never divides by zero or joins everything.
+        assert!(!joins_run_trace(500, 0));
+    }
 }

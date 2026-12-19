@@ -6,8 +6,9 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    prill_common::telemetry::init("results");
+    let _telemetry = prill_common::telemetry::init("results");
     let cfg = Config::parse();
+    prill_common::telemetry::serve_metrics("results", cfg.metrics_addr);
 
     let pool =
         server::connect(&cfg.database_url, cfg.db_max_connections).await.context("connecting to Postgres")?;

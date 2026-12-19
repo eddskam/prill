@@ -6,6 +6,10 @@ use clap::{Args, Parser};
 #[derive(Debug, Clone, Parser)]
 #[command(name = "catalog", about = "Prill Catalog service (gRPC)")]
 pub struct Config {
+    /// Where to serve Prometheus metrics (`/metrics`). Unset: none.
+    #[arg(long, env = "CATALOG_METRICS_ADDR")]
+    pub metrics_addr: Option<SocketAddr>,
+
     #[arg(long, env = "CATALOG_GRPC_ADDR", default_value = "127.0.0.1:51051")]
     pub grpc_addr: SocketAddr,
 

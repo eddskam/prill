@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use futures::FutureExt as _;
+use prill_common::telemetry;
 use prill_messaging::rdkafka::Message as _;
 use prill_messaging::rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
 use prill_messaging::rdkafka::producer::FutureProducer;
@@ -27,6 +28,7 @@ use prill_proto::events::v1 as ev;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument as _;
 
 use crate::config::Settings;
 use crate::gate::{Decision, Gate};
@@ -94,6 +96,8 @@ pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Res
         };
         let (topic, partition, offset) = (m.topic().to_owned(), m.partition(), m.offset());
         let task = prill_messaging::decode::<ev::EvalTask>(&m, prill_messaging::EVAL_TASK_TYPE);
+        // The task joins the trace it was published in (its run's, mostly).
+        let span = task_span(task.as_ref().ok(), prill_messaging::traceparent(&m).as_deref());
         drop(m);
         tracker.lock().expect("tracker lock").start(partition, offset);
 
@@ -109,7 +113,7 @@ pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Res
             shutdown: shutdown.clone(),
         };
         let (consumer, tracker) = (consumer.clone(), tracker.clone());
-        running.spawn(async move {
+        let task_future = async move {
             let _permit = permit;
             let done = match task {
                 Ok(task) => ctx.handle(task).await,
@@ -125,6 +129,12 @@ pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Res
                     store_offset(&consumer, &topic, partition, next);
                 }
             }
+        };
+        let in_flight = metrics::gauge!("prill_worker_tasks_in_flight");
+        in_flight.increment(1.0);
+        running.spawn(async move {
+            task_future.instrument(span).await;
+            in_flight.decrement(1.0);
         });
         while let Some(r) = running.try_join_next() {
             if let Err(e) = r {
@@ -186,6 +196,9 @@ impl TaskContext {
             // It panicked. No result: the lease lapses and the task is retried.
             return true;
         };
+        let outcome = outcome_label(&result);
+        tracing::Span::current().record("prill.outcome", outcome);
+        metrics::counter!("prill_worker_tasks_total", "outcome" => outcome).increment(1);
         self.publish_until_acked(
             &task.task_id,
             &self.results_topic,
@@ -278,6 +291,40 @@ impl TaskContext {
     }
 }
 
+/// The span one task runs in: a child of the span that published it.
+fn task_span(task: Option<&ev::EvalTask>, parent: Option<&str>) -> tracing::Span {
+    let span = tracing::info_span!(
+        "eval task",
+        otel.kind = "consumer",
+        prill.run_id = tracing::field::Empty,
+        prill.task_id = tracing::field::Empty,
+        prill.attempt = tracing::field::Empty,
+        prill.sample_ordinal = tracing::field::Empty,
+        prill.outcome = tracing::field::Empty,
+        trace_id = tracing::field::Empty,
+    );
+    if let Some(t) = task {
+        span.record("prill.run_id", t.run_id.as_str());
+        span.record("prill.task_id", t.task_id.as_str());
+        span.record("prill.attempt", t.attempt);
+        span.record("prill.sample_ordinal", t.sample_ordinal);
+    }
+    match parent {
+        Some(tp) => telemetry::set_parent(&span, tp),
+        None => telemetry::record_trace_id(&span),
+    }
+    span
+}
+
+/// `passed`, `failed` (scored, but wrong) or `errored` (never scored).
+fn outcome_label(result: &ev::EvalResult) -> &'static str {
+    match &result.outcome {
+        Some(ev::eval_result::Outcome::Success(s)) if s.score.as_ref().is_some_and(|x| x.passed) => "passed",
+        Some(ev::eval_result::Outcome::Success(_)) => "failed",
+        _ => "errored",
+    }
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -294,5 +341,37 @@ fn store_offset(consumer: &StreamConsumer, topic: &str, partition: i32, next: i6
     // Fails harmlessly if a rebalance moved the partition elsewhere.
     if let Err(e) = consumer.store_offsets(&tpl) {
         tracing::debug!(partition, error = %e, "offset not stored");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(outcome: ev::eval_result::Outcome) -> ev::EvalResult {
+        ev::EvalResult { outcome: Some(outcome), ..Default::default() }
+    }
+
+    #[test]
+    fn outcomes_split_into_passed_failed_and_errored() {
+        let scored = |passed| {
+            result(ev::eval_result::Outcome::Success(ev::TaskSuccess {
+                score: Some(ev::Score { passed, ..Default::default() }),
+                ..Default::default()
+            }))
+        };
+        assert_eq!(outcome_label(&scored(true)), "passed");
+        assert_eq!(outcome_label(&scored(false)), "failed");
+        assert_eq!(
+            outcome_label(&result(ev::eval_result::Outcome::Failure(ev::TaskFailure::default()))),
+            "errored"
+        );
+    }
+
+    #[test]
+    fn a_task_without_trace_context_still_gets_a_span_of_its_own() {
+        // Untraced here (no subscriber): the span exists but is disabled.
+        let span = task_span(None, None);
+        assert!(telemetry::traceparent_of(&span).is_none());
     }
 }
