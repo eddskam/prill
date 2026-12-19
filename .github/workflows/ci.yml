@@ -1,0 +1,200 @@
+# Every pull request and every push to master. See ADR 10 for the reasoning.
+name: CI
+
+on:
+  push:
+    branches: [master]
+    paths-ignore: ["docs/**", "**/*.md"]
+  pull_request:
+    paths-ignore: ["docs/**", "**/*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a branch cancels that branch's older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Builds use the committed .sqlx query caches; the lint job checks they're current.
+  SQLX_OFFLINE: "true"
+  # Generated protobuf code and test helpers are left out of coverage (same as `make coverage`).
+  COV_IGNORE: (crates/(proto|testkit)/|/out/)
+  # Line coverage may not drop below this. Set a little under the measured
+  # number (87.3% on Day 11) so it catches a slide without forcing filler tests.
+  COV_FLOOR_LINES: 85
+
+jobs:
+  lint:
+    name: lint (fmt, clippy, sqlx caches, cargo-deny)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-deny@0.22.3
+      # sqlx-cli has no prebuilt binary: build it once and cache it.
+      - id: sqlx-cli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/sqlx
+            ~/.cargo/bin/cargo-sqlx
+          key: sqlx-cli-0.9.1-${{ runner.os }}
+      - if: steps.sqlx-cli.outputs.cache-hit != 'true'
+        run: cargo install sqlx-cli@0.9.1 --no-default-features --features rustls,postgres --locked
+      - name: Start Postgres (for the query cache check)
+        run: docker compose -f deploy/docker-compose.yml up -d --wait --wait-timeout 120 postgres
+
+      - run: make fmt-check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Query caches match the migrations
+        run: make sqlx-check
+        env:
+          SQLX_OFFLINE: "false"
+      - run: cargo deny check
+
+  test:
+    name: test (Rust, with coverage)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Redpanda needs more async-IO slots than the default.
+      - run: sudo sysctl -w fs.aio-max-nr=1048576
+      - name: Pull test container images in the background
+        run: |
+          for image in postgres:16.6-alpine redis:7.4-alpine docker.redpanda.com/redpandadata/redpanda:v24.2.7; do
+            docker pull -q "$image" >/dev/null &
+          done
+      - run: |
+          rustup toolchain install --profile minimal
+          rustup component add llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-nextest@0.9.152,cargo-llvm-cov@0.9.4
+
+      # One instrumented run gives both the test result and the coverage.
+      # The ci profile (.config/nextest.toml) retries a failed test once and
+      # reports a pass-on-retry as FLAKY.
+      - name: Tests
+        run: cargo llvm-cov nextest --workspace --ignore-filename-regex "$COV_IGNORE" --no-report
+        env:
+          NEXTEST_PROFILE: ci
+      - name: Coverage report
+        run: |
+          cargo llvm-cov report --ignore-filename-regex "$COV_IGNORE" --json --summary-only --output-path coverage.json
+          jq -r --arg floor "$COV_FLOOR_LINES" '
+            .data[0] as $d
+            | "### Rust coverage\n",
+              "| | Lines | Functions | Regions |", "|---|---|---|---|",
+              "| **Total** | **\($d.totals.lines.percent * 10 | round / 10)%** | \($d.totals.functions.percent * 10 | round / 10)% | \($d.totals.regions.percent * 10 | round / 10)% |",
+              "\n| Crate | Lines |", "|---|---|",
+              ( $d.files
+                | group_by(.filename | capture("/(?<c>(services|crates)/[^/]+)/").c)
+                | map({c: (.[0].filename | capture("/(?<c>(services|crates)/[^/]+)/").c),
+                       covered: (map(.summary.lines.covered) | add),
+                       count: (map(.summary.lines.count) | add)})
+                | .[] | "| \(.c) | \(if .count > 0 then (.covered * 1000 / .count | round / 10) else 100 end)% |" ),
+              "\nFloor: \($floor)% of lines."' coverage.json >> "$GITHUB_STEP_SUMMARY"
+          cargo llvm-cov report --ignore-filename-regex "$COV_IGNORE" --lcov --output-path lcov.info \
+            --fail-under-lines "$COV_FLOOR_LINES"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-test-results
+          path: |
+            lcov.info
+            target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+
+  web:
+    name: web (lint, tests with coverage, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run coverage
+      - name: Coverage report
+        run: |
+          node -e '
+            const t = require("./coverage/coverage-summary.json").total;
+            const row = (k) => `| ${k} | ${t[k].pct}% | ${t[k].covered} / ${t[k].total} |`;
+            console.log(["### Web coverage", "", "| | Covered | |", "|---|---|---|",
+              ...["lines", "statements", "functions", "branches"].map(row)].join("\n"));
+          ' >> "$GITHUB_STEP_SUMMARY"
+      - run: npm run build
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-coverage
+          path: web/coverage/lcov.info
+          if-no-files-found: ignore
+
+  e2e:
+    name: e2e (smoke and browser test on the full stack)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo sysctl -w fs.aio-max-nr=1048576
+      - run: cp .env.example .env
+      - name: Start the infrastructure in the background
+        run: docker compose -f deploy/docker-compose.yml up -d postgres redpanda redis seaweedfs
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: cargo build -p mock-llm -p catalog -p orchestrator -p worker -p results -p bff
+      - working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - run: make up
+      - name: Start every service
+        run: |
+          nohup ./scripts/dev.sh > dev.log 2>&1 &
+          # Vite binds "localhost", which may be IPv6 only, so check it by
+          # name, as Playwright reaches it.
+          for _ in $(seq 1 90); do
+            curl -fsS http://127.0.0.1:8000/readyz >/dev/null 2>&1 \
+              && curl -fsS http://localhost:5173 >/dev/null 2>&1 && exit 0
+            sleep 2
+          done
+          echo "the stack didn't become ready" >&2
+          echo "bff /readyz: $(curl -sS http://127.0.0.1:8000/readyz 2>&1)" >&2
+          echo "web app: $(curl -sS -o /dev/null -w '%{http_code}' http://localhost:5173 2>&1)" >&2
+          tail -100 dev.log; exit 1
+      - run: make smoke
+      - working-directory: web
+        run: npx playwright test
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-failure
+          path: |
+            dev.log
+            web/playwright-report
+            web/test-results
+          if-no-files-found: ignore

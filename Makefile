@@ -10,7 +10,7 @@ RESULTS_DB ?= postgres://results:results_dev@localhost:15432/results
 export
 
 .DEFAULT_GOAL := help
-.PHONY: help setup up down nuke ps logs migrate sqlx-prepare build test lint fmt fmt-check dev run-catalog run-orchestrator run-worker run-results run-mock-llm run-bff smoke chaos web-install web-dev web-test web-lint web-build web-types e2e
+.PHONY: help setup up down nuke ps logs migrate sqlx-prepare sqlx-check build test coverage deny lint fmt fmt-check dev run-catalog run-orchestrator run-worker run-results run-mock-llm run-bff smoke chaos web-install web-dev web-test web-lint web-build web-types e2e
 
 help: ## List commands
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' Makefile | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -18,7 +18,8 @@ help: ## List commands
 setup: ## First-time setup: .env file, dev tools, web dependencies
 	@test -f .env || cp .env.example .env
 	cargo install sqlx-cli --no-default-features --features rustls,postgres --locked
-	cargo install cargo-nextest --locked
+	cargo install cargo-nextest cargo-llvm-cov cargo-deny --locked
+	rustup component add llvm-tools-preview
 	cd web && npm ci
 
 up: ## Start local infrastructure and wait until healthy
@@ -49,12 +50,28 @@ sqlx-prepare: migrate ## Refresh the offline query caches after changing SQL
 	cd services/orchestrator && DATABASE_URL=$(ORCH_DB) cargo sqlx prepare -- --lib
 	cd services/results && DATABASE_URL=$(RESULTS_DB) cargo sqlx prepare -- --lib
 
+sqlx-check: migrate ## Fail if the offline query caches don't match the migrations (CI)
+	cd services/catalog && DATABASE_URL=$(CATALOG_DB) cargo sqlx prepare --check -- --lib
+	cd services/orchestrator && DATABASE_URL=$(ORCH_DB) cargo sqlx prepare --check -- --lib
+	cd services/results && DATABASE_URL=$(RESULTS_DB) cargo sqlx prepare --check -- --lib
+
 build: ## Build every crate
 	cargo build --workspace
 
 test: web/node_modules ## Run all tests: Rust (needs Docker) and the web app's
 	cargo nextest run --workspace
 	cd web && npm test
+
+# Generated protobuf code and test helpers are left out of the Rust numbers.
+COV_IGNORE := (crates/(proto|testkit)/|/out/)
+
+coverage: web/node_modules ## Test coverage: Rust (needs Docker) and the web app; HTML reports in target/llvm-cov/html and web/coverage
+	cargo llvm-cov nextest --workspace --ignore-filename-regex '$(COV_IGNORE)' --html
+	cargo llvm-cov report --ignore-filename-regex '$(COV_IGNORE)' --summary-only | tail -1
+	cd web && npm run coverage
+
+deny: ## Check dependencies for security advisories, licences and sources
+	cargo deny check
 
 lint: web/node_modules ## Clippy with warnings as errors, and the web app's type check, lint and format check
 	cargo clippy --workspace --all-targets -- -D warnings

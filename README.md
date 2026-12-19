@@ -1,5 +1,7 @@
 # Prill
 
+[![CI](https://github.com/eddskam/prill/actions/workflows/ci.yml/badge.svg)](https://github.com/eddskam/prill/actions/workflows/ci.yml)
+
 *A prill is the bead of precious metal left after a fire assay: what
 survives the test, and what gets weighed.*
 
@@ -8,7 +10,7 @@ define an eval (a prompt template plus a scorer), run it against several
 models at once across a pool of workers that respects provider rate limits
 and survives crashes, and compare runs side by side.
 
-> **Status: Days 1–10 of a 2-week build.** Done: the infrastructure, the
+> **Status: Days 1–11 of a 2-week build.** Done: the infrastructure, the
 > Catalog, the BFF REST API, runs end to end (the Orchestrator fans a run
 > out into tasks over Kafka; Workers call the model and score the answers),
 > the Results service (per-model aggregates, per-sample results, live
@@ -16,7 +18,10 @@ and survives crashes, and compare runs side by side.
 > retries, a dead-letter topic, cancellation, re-running errors and a chaos
 > test that kills Workers mid-run), and real providers: Anthropic, OpenAI
 > and Ollama behind a rate limiter shared by every Worker, fair scheduling
-> between runs, and LLM-as-judge scoring. Next: CI and coverage (Day 11).
+> between runs, and LLM-as-judge scoring. Every change now goes through a
+> pull request and CI (lint, tests with coverage, a browser test on the full
+> stack, dependency checks). Next: tracing, dashboards and run comparison
+> (Day 12).
 
 ## Architecture
 
@@ -92,7 +97,8 @@ together give exactly-once counts. See [ADR 5](docs/adr/0005-runs-outbox-and-kaf
 [ADR 7](docs/adr/0007-web-app.md) the web app,
 [ADR 8](docs/adr/0008-failure-handling.md) failure handling, and
 [ADR 9](docs/adr/0009-rate-limits-providers-judge.md) rate limits, providers,
-fair scheduling and the judge.
+fair scheduling and the judge, and
+[ADR 10](docs/adr/0010-ci-and-coverage.md) CI, coverage and dependency checks.
 
 ### Guarantees
 
@@ -135,7 +141,7 @@ Prerequisites: Rust (pinned by `rust-toolchain.toml`), Docker, Node 24
 (pinned by `web/.nvmrc`), `jq` for the smoke test.
 
 ```bash
-make setup        # .env, sqlx-cli and cargo-nextest, the web app's npm packages
+make setup        # .env, the Cargo tools (sqlx-cli, nextest, llvm-cov, deny), the web app's npm packages
 make up           # Postgres, Redpanda (+ console on :18080), Redis, SeaweedFS
 make dev          # all six services plus the web app; Ctrl-C stops them all
 ```
@@ -263,11 +269,25 @@ Dataset format, one JSON object per line:
 ## Testing
 
 ```bash
-make test   # Rust unit and integration tests (Docker required) and the web app's tests
-make lint   # clippy (warnings as errors); the web app's tsc, ESLint and Prettier
-make e2e    # the browser test, against a running `make dev`
-make chaos  # kill Workers mid-run (stop `make dev` first; it starts its own services)
+make test        # Rust unit and integration tests (Docker required) and the web app's tests
+make lint        # clippy (warnings as errors); the web app's tsc, ESLint and Prettier
+make coverage    # the same tests with coverage; HTML in target/llvm-cov/html and web/coverage
+make sqlx-check  # the committed query caches still match the migrations (needs `make up`)
+make deny        # security advisories, licences and crate sources
+make e2e         # the browser test, against a running `make dev`
+make chaos       # kill Workers mid-run (stop `make dev` first; it starts its own services)
 ```
+
+**CI** ([`ci.yml`](.github/workflows/ci.yml)) runs on every pull request and
+every push to `master`, as four parallel jobs: `lint` (rustfmt, clippy, the
+query-cache check, `cargo deny`), `test` (every Rust test, with coverage, in
+one run), `web` (lint, Vitest with coverage, build) and `e2e` (the whole
+stack, then the smoke script and Playwright). Coverage totals and a
+per-crate table appear in each run's summary. Rust line coverage may not
+drop below 85% (87.3% at Day 11). A test that only passes on retry is
+reported as FLAKY. The chaos test is a separate workflow, run by hand
+before merging changes to delivery, leases or the relay. Dependabot opens
+weekly update PRs. See [ADR 10](docs/adr/0010-ci-and-coverage.md).
 
 - **Unit tests:** JSONL parsing, template and scorer validation, password
   hashing, JWT handling, error mapping.
@@ -342,7 +362,7 @@ make chaos  # kill Workers mid-run (stop `make dev` first; it starts its own ser
 | 6–7 | React UI: datasets, eval builder, run launcher, live progress | ✅ |
 | 8–9 | Leases, retries, DLQ, idempotency, cancellation, chaos test | ✅ |
 | 10 | Distributed rate limiting, real provider adapters, LLM-as-judge | ✅ |
-| 11 | CI pipeline, coverage | |
+| 11 | CI pipeline, coverage | ✅ |
 | 12 | OpenTelemetry tracing, Grafana, run comparison | |
 | 13 | Deployment, multi-arch images, Tauri desktop builds | |
 | 14 | Docs, benchmarks, demo | |
