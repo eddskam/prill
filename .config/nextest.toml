@@ -1,0 +1,27 @@
+# cargo-nextest settings (https://nexte.st/docs/configuration/).
+
+# Tests that start a Redpanda container. A few at once exhaust the Docker
+# VM's async-IO limit (aio-max-nr) and Redpanda fails to start, so they
+# run at most two at a time; every other test runs fully parallel.
+[test-groups]
+redpanda = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = """
+binary_id(bff::runs_e2e) | binary_id(orchestrator::failures) | binary_id(orchestrator::runs)
+| binary_id(results::results) | binary_id(worker::worker)
+"""
+test-group = "redpanda"
+
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# CI: run everything (no fail-fast), retry a failed test once, and report
+# tests that only passed on retry as FLAKY rather than hiding them.
+[profile.ci]
+fail-fast = false
+retries = 1
+failure-output = "immediate-final"
+
+[profile.ci.junit]
+path = "junit.xml"
