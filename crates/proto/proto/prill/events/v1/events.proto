@@ -32,12 +32,20 @@ message TargetModel {
   prill.catalog.v1.Provider provider = 2;
   // The provider's own model id, e.g. "claude-opus-5-5" or "mock-echo".
   string model_name = 3;
+  // The model's limits when the run was created. Workers read the live
+  // limits from Redis (mirrored there by the Catalog) and use these only if
+  // that copy is missing. 0 means unlimited.
+  uint32 rpm_limit = 4;
+  uint32 tpm_limit = 5;
 }
 
 message ScorerSpec {
   prill.catalog.v1.ScorerType type = 1;
   // Normalised config as stored by the Catalog (defaults filled in).
   string config_json = 2;
+  // For `llm_judge`: the model that grades the answers, resolved when the
+  // run was created.
+  TargetModel judge = 3;
 }
 
 // Topic `eval.results`, keyed by run_id so one run's results stay in order.
@@ -71,6 +79,8 @@ message TaskSuccess {
   uint32 latency_ms = 4;
   // Provider calls made, including retries.
   uint32 provider_calls = 5;
+  // Tokens the LLM judge spent grading this answer (llm_judge only).
+  Usage judge_usage = 6;
 }
 
 message Score {
@@ -101,6 +111,11 @@ enum FailureKind {
   // Orchestrator gave up on the task and sent it to `eval.dlq`. Results with
   // this kind are written by the Orchestrator, not a worker.
   FAILURE_KIND_DEAD_LETTERED = 6;
+  // The model declined to answer (a safety refusal).
+  FAILURE_KIND_REFUSED = 7;
+  // The model used up max_output_tokens before writing any answer (for
+  // example, all of it went to thinking).
+  FAILURE_KIND_NO_ANSWER = 8;
 }
 
 message TaskFailure {
@@ -137,6 +152,8 @@ message RunStarted {
   // In the order the run was requested.
   repeated RunModelInfo models = 7;
   int64 created_at_ms = 8;
+  // The LLM judge, for llm_judge runs: its price is fixed here too.
+  optional RunModelInfo judge = 9;
 }
 
 message RunModelInfo {

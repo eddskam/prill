@@ -13,6 +13,7 @@ export type * from "./EvalDetail";
 export type * from "./EvalSnapshot";
 export type * from "./EvalSpec";
 export type * from "./EvalVersion";
+export type * from "./JudgeSummary";
 export type * from "./ModelProgress";
 export type * from "./ModelSummary";
 export type * from "./Outcome";

@@ -229,6 +229,8 @@ mod tests {
             score_sum: f64::from(passed),
             input_tokens: 0,
             output_tokens: 0,
+            judge_input_tokens: 0,
+            judge_output_tokens: 0,
         }
     }
 

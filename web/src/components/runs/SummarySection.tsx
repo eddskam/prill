@@ -202,11 +202,28 @@ export function SummarySection({ summary }: { summary: RunSummary }) {
                   <TableCell className="text-muted-foreground text-right tabular-nums">
                     {formatInt(m.input_tokens)} / {formatInt(m.output_tokens)}
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">{formatUsd(m.cost_micros)}</TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {formatUsd(m.cost_micros)}
+                    {summary.judge && (
+                      <div className="text-muted-foreground text-xs">
+                        + {formatUsd(m.judge_cost_micros)} judging
+                      </div>
+                    )}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
             <TableFooter>
+              {summary.judge && (
+                <TableRow>
+                  <TableCell colSpan={7} className="font-normal">
+                    Judge: {summary.judge.display_name}
+                  </TableCell>
+                  <TableCell className="text-right font-normal tabular-nums" data-testid="judge-cost">
+                    {formatUsd(summary.judge.cost_micros)}
+                  </TableCell>
+                </TableRow>
+              )}
               <TableRow>
                 <TableCell colSpan={7}>Total cost</TableCell>
                 <TableCell className="text-right tabular-nums" data-testid="total-cost">

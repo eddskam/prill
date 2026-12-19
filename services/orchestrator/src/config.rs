@@ -31,6 +31,11 @@ pub struct Config {
     #[arg(long, env = "ORCH_RELAY_BATCH", default_value_t = 500)]
     pub relay_batch: u32,
 
+    /// Most tasks one run may have queued (sent to workers, unfinished) at
+    /// once, so a big run can't crowd out the runs started after it.
+    #[arg(long, env = "ORCH_RUN_WINDOW", default_value_t = 500)]
+    pub run_window: u32,
+
     /// Samples read from the Catalog per expansion page (max 100).
     #[arg(long, env = "ORCH_EXPAND_PAGE", default_value_t = 100)]
     pub expand_page: u32,
@@ -58,6 +63,8 @@ pub struct Settings {
     pub partitions: i32,
     pub consumer_group: String,
     pub relay_batch: i64,
+    /// Most tasks one run may have queued at once.
+    pub run_window: i64,
     pub expand_page: u32,
     /// How often background loops look for work when nobody woke them.
     pub poll_interval: Duration,
@@ -79,6 +86,7 @@ impl Settings {
             partitions: prill_messaging::DEFAULT_PARTITIONS,
             consumer_group: "orchestrator".into(),
             relay_batch: 500,
+            run_window: 500,
             expand_page: 100,
             poll_interval: Duration::from_secs(1),
             redis_url: None,
@@ -93,6 +101,7 @@ impl From<&Config> for Settings {
     fn from(c: &Config) -> Self {
         Settings {
             relay_batch: i64::from(c.relay_batch.max(1)),
+            run_window: i64::from(c.run_window.max(1)),
             expand_page: c.expand_page.clamp(1, 100),
             redis_url: (!c.redis_url.is_empty()).then(|| c.redis_url.clone()),
             lease: Duration::from_secs(c.lease_secs.max(1)),

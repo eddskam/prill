@@ -1,5 +1,6 @@
 //! Scorer configs and the deterministic scorers. LLM-as-judge needs a model
-//! call, so only its config lives here; it runs from Day 10.
+//! call, so only its config lives here; its prompt and verdict parsing are
+//! in [`crate::judge`], and the Worker makes the call.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -146,7 +147,8 @@ impl Score {
 }
 
 /// Scores a model output. `Err` means the scorer couldn't run at all (not
-/// that the output was wrong): a missing `expected`, or LLM-as-judge.
+/// that the output was wrong): a missing `expected`, or LLM-as-judge, which
+/// needs a model call (see [`crate::judge`]).
 pub fn score(config: &Config, output: &str, expected: Option<&str>) -> Result<Score, String> {
     match config {
         Config::ExactMatch(c) => {
@@ -182,7 +184,7 @@ pub fn score(config: &Config, output: &str, expected: Option<&str>) -> Result<Sc
                 Err(e) => Score::fail(format!("schema violation at {}: {e}", e.instance_path())),
             })
         }
-        Config::LlmJudge(_) => Err("llm_judge scoring is not available yet (planned for Day 10)".into()),
+        Config::LlmJudge(_) => Err("llm_judge is scored by a judge model, not here".into()),
     }
 }
 
@@ -261,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_keys_are_rejected_and_judge_does_not_score_yet() {
+    fn unknown_keys_are_rejected_and_judges_need_a_model_call() {
         assert!(Config::parse(Kind::ExactMatch, r#"{"casesensitive": false}"#).is_err());
         let id = Uuid::now_v7();
         let judge = parse(Kind::LlmJudge, &format!(r#"{{"judge_provider_model_id":"{id}","rubric":"ok?"}}"#));

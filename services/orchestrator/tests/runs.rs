@@ -341,25 +341,30 @@ async fn runs_that_cannot_execute_are_refused_up_front() {
     let stranger = catalog.member("stranger@example.com").await;
     assert_eq!(code(create_run(&stranger, &eval.eval_id, &[&mock])).await.code(), Code::NotFound);
 
-    // A real provider: no adapter yet.
-    let real = catalog
+    // A judged eval whose judge has since been disabled.
+    let judge = catalog.mock_model(&admin, "judge").await;
+    let judge_eval = catalog
+        .eval(
+            &owner,
+            &dataset.id,
+            "{{input}}",
+            cat::ScorerType::LlmJudge,
+            &format!(r#"{{"judge_provider_model_id":"{}","rubric":"Is it right?"}}"#, judge.id),
+        )
+        .await;
+    catalog
         .client()
-        .create_provider_model(cat::CreateProviderModelRequest {
+        .update_provider_model(cat::UpdateProviderModelRequest {
             caller: Some(admin.clone()),
-            provider: cat::Provider::Anthropic as i32,
-            model_name: "claude-opus-5-5".into(),
-            display_name: "Claude Opus 5.5".into(),
-            rpm_limit: 50,
-            tpm_limit: 100_000,
-            price_in_micros_per_mtok: 4_000_000,
-            price_out_micros_per_mtok: 20_000_000,
+            id: judge.id.clone(),
+            enabled: Some(false),
+            ..Default::default()
         })
         .await
-        .unwrap()
-        .into_inner();
-    let err = code(create_run(&owner, &eval.eval_id, &[&real])).await;
+        .unwrap();
+    let err = code(create_run(&owner, &judge_eval.eval_id, &[&mock])).await;
     assert_eq!(err.code(), Code::FailedPrecondition);
-    assert!(err.message().contains("only mock models"), "{}", err.message());
+    assert!(err.message().starts_with("judge: ") && err.message().contains("disabled"), "{}", err.message());
 
     // A disabled model.
     catalog
@@ -376,20 +381,149 @@ async fn runs_that_cannot_execute_are_refused_up_front() {
     assert_eq!(err.code(), Code::FailedPrecondition);
     assert!(err.message().contains("disabled"), "{}", err.message());
 
-    // LLM-as-judge isn't runnable yet.
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM runs").fetch_one(&pool).await.unwrap();
+    assert_eq!(runs, 0, "refused runs leave nothing behind");
+}
+
+/// Locks and queues one relay batch, as the relay does after Kafka acks it.
+async fn publish_batch(pool: &PgPool, batch: i64, window: i64) -> Vec<repo::OutboxRow> {
+    let mut tx = pool.begin().await.unwrap();
+    let rows = repo::claim_pending_tasks(&mut tx, batch, window).await.unwrap();
+    let ids: Vec<_> = rows.iter().map(|r| r.id).collect();
+    repo::mark_queued(&mut tx, &ids).await.unwrap();
+    tx.commit().await.unwrap();
+    rows
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tasks_carry_limits_and_judge_and_runs_share_the_queue_fairly() {
+    let pg = TestPostgres::start().await;
+    let catalog = TestCatalog::start(&pg.url("postgres")).await;
+    let pool = orchestrator_db(&pg).await;
+    let svc = OrchestratorGrpc::new(
+        pool.clone(),
+        catalog.client(),
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+    );
+    let owner = catalog.member("owner@example.com").await;
+    let (admin, _) = catalog.admin().await;
+    let mock = catalog.mock_model(&admin, "mock-a").await;
     let judge = catalog.mock_model(&admin, "judge").await;
-    let judge_eval = catalog
+    let claude = catalog
+        .client()
+        .create_provider_model(cat::CreateProviderModelRequest {
+            caller: Some(admin.clone()),
+            provider: cat::Provider::Anthropic as i32,
+            model_name: "claude-opus-5-5".into(),
+            display_name: "Claude Opus 5.5".into(),
+            rpm_limit: 50,
+            tpm_limit: 100_000,
+            price_in_micros_per_mtok: 4_000_000,
+            price_out_micros_per_mtok: 20_000_000,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+
+    // A big judged run on a real provider, then a small run started after it.
+    let big_data = catalog.upload(&owner, "big", &arithmetic_jsonl(30)).await;
+    let small_data = catalog.upload(&owner, "small", &arithmetic_jsonl(3)).await;
+    let judged = catalog
         .eval(
             &owner,
-            &dataset.id,
+            &big_data.id,
             "{{input}}",
             cat::ScorerType::LlmJudge,
             &format!(r#"{{"judge_provider_model_id":"{}","rubric":"Is it right?"}}"#, judge.id),
         )
         .await;
-    let err = code(create_run(&owner, &judge_eval.eval_id, &[&judge])).await;
-    assert_eq!(err.code(), Code::FailedPrecondition);
+    let exact = catalog.eval(&owner, &small_data.id, "{{input}}", cat::ScorerType::ExactMatch, "").await;
+    let create = |eval: &str, model: &cat::ProviderModel| {
+        let (svc, req) = (svc.clone(), create_run(&owner, eval, &[model]));
+        async move { svc.create_run(Request::new(req)).await.unwrap().into_inner() }
+    };
+    let big = create(&judged.eval_id, &claude).await;
+    let small = create(&exact.eval_id, &mock).await;
 
-    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM runs").fetch_one(&pool).await.unwrap();
-    assert_eq!(runs, 0, "refused runs leave nothing behind");
+    // The judge is fixed at creation, like the models: an admin repricing it
+    // later doesn't change this run.
+    catalog
+        .client()
+        .update_provider_model(cat::UpdateProviderModelRequest {
+            caller: Some(admin.clone()),
+            id: judge.id.clone(),
+            price_in_micros_per_mtok: Some(9),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let expander = Expander {
+        pool: pool.clone(),
+        catalog: catalog.client(),
+        page_size: 100,
+        poll_interval: Duration::from_millis(100),
+        wakeup: Arc::new(Notify::new()),
+        relay_wakeup: Arc::new(Notify::new()),
+        max_pages: None,
+    };
+    let token = CancellationToken::new();
+    while let Some(run) = repo::claim_run_to_expand(&pool).await.unwrap() {
+        expander.expand(run, &token).await.unwrap();
+    }
+
+    // Window 5, batch 4: turns alternate between the runs.
+    let first = publish_batch(&pool, 4, 5).await;
+    let per_run = |rows: &[repo::OutboxRow], run: &pb::Run| {
+        rows.iter().filter(|r| r.run_id.to_string() == run.id).count()
+    };
+    assert_eq!(
+        (per_run(&first, &big), per_run(&first, &small)),
+        (2, 2),
+        "the small run isn't stuck behind the big one"
+    );
+
+    let task = orchestrator::relay::to_event(first.iter().find(|r| r.run_id.to_string() == big.id).unwrap());
+    let model = task.model.unwrap();
+    assert_eq!(
+        (model.provider, model.rpm_limit, model.tpm_limit),
+        (cat::Provider::Anthropic as i32, 50, 100_000)
+    );
+    let task_judge = task.scorer.unwrap().judge.expect("the task names its judge");
+    assert_eq!(
+        (task_judge.provider_model_id.as_str(), task_judge.model_name.as_str()),
+        (judge.id.as_str(), "judge")
+    );
+    let row = repo::get_run(&pool, big.id.parse().unwrap(), None).await.unwrap().unwrap();
+    assert_eq!(repo::JudgeModel::from_row(&row).unwrap().price_in_micros_per_mtok, 0, "priced at creation");
+    let small_task =
+        orchestrator::relay::to_event(first.iter().find(|r| r.run_id.to_string() == small.id).unwrap());
+    assert!(small_task.scorer.unwrap().judge.is_none());
+
+    // Then each run fills its window and stops: 5 of the big run's 30, all
+    // 3 of the small run's.
+    let mut queued = first.len();
+    loop {
+        let rows = publish_batch(&pool, 4, 5).await;
+        if rows.is_empty() {
+            break;
+        }
+        queued += rows.len();
+    }
+    assert_eq!(queued, 8);
+    assert_eq!(count_tasks(&pool, &big.id, Some("queued")).await, 5);
+    assert_eq!(count_tasks(&pool, &small.id, Some("queued")).await, 3);
+
+    // A finished task opens one slot.
+    let done = sqlx::query_scalar::<_, uuid::Uuid>(
+        "SELECT id FROM tasks WHERE run_id = $1::uuid AND status = 'queued' LIMIT 1",
+    )
+    .bind(&big.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let outcome = repo::TaskOutcome { task_id: done, succeeded: true, error_kind: None, error_message: None };
+    repo::record_outcome(&pool, &outcome).await.unwrap();
+    let next = publish_batch(&pool, 4, 5).await;
+    assert_eq!((next.len(), per_run(&next, &big)), (1, 1));
 }

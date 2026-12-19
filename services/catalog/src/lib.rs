@@ -5,6 +5,7 @@ pub mod config;
 pub mod convert;
 pub mod domain;
 pub mod error;
+pub mod limits;
 pub mod repo;
 pub mod seed;
 pub mod server;

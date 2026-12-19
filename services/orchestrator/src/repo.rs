@@ -35,6 +35,27 @@ pub struct RunRow {
     pub finished_at: Option<DateTime<Utc>>,
     pub cancelled: i32,
     pub retry_of: Option<Uuid>,
+    /// A [`JudgeModel`], for llm_judge runs.
+    pub judge: Option<serde_json::Value>,
+}
+
+/// The judge of an llm_judge run, as the Catalog had it at creation.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JudgeModel {
+    pub provider_model_id: Uuid,
+    pub provider: String,
+    pub model_name: String,
+    pub display_name: String,
+    pub rpm_limit: i32,
+    pub tpm_limit: i32,
+    pub price_in_micros_per_mtok: i64,
+    pub price_out_micros_per_mtok: i64,
+}
+
+impl JudgeModel {
+    pub fn from_row(run: &RunRow) -> Option<JudgeModel> {
+        run.judge.as_ref().and_then(|j| serde_json::from_value(j.clone()).ok())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +85,7 @@ pub struct NewRun<'a> {
     pub scorer_config: &'a serde_json::Value,
     pub max_output_tokens: i32,
     pub sample_count: i32,
+    pub judge: Option<&'a serde_json::Value>,
 }
 
 pub struct NewRunModel {
@@ -71,8 +93,25 @@ pub struct NewRunModel {
     pub provider: &'static str,
     pub model_name: String,
     pub display_name: String,
+    pub rpm_limit: i32,
+    pub tpm_limit: i32,
     pub price_in_micros_per_mtok: i64,
     pub price_out_micros_per_mtok: i64,
+}
+
+impl NewRunModel {
+    pub fn into_judge(self) -> JudgeModel {
+        JudgeModel {
+            provider_model_id: self.provider_model_id,
+            provider: self.provider.to_owned(),
+            model_name: self.model_name,
+            display_name: self.display_name,
+            rpm_limit: self.rpm_limit,
+            tpm_limit: self.tpm_limit,
+            price_in_micros_per_mtok: self.price_in_micros_per_mtok,
+            price_out_micros_per_mtok: self.price_out_micros_per_mtok,
+        }
+    }
 }
 
 /// Records a run and its models, and queues its `started` event; the
@@ -84,8 +123,8 @@ pub async fn insert_run(pool: &PgPool, run: &NewRun<'_>, models: &[NewRunModel])
         RunRow,
         r#"INSERT INTO runs (id, owner_id, owner_role, eval_id, eval_name, eval_version, eval_version_id,
                              dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,
-                             max_output_tokens, sample_count, model_count, total_tasks)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14::int4 * $15::int4)
+                             max_output_tokens, sample_count, model_count, total_tasks, judge)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14::int4 * $15::int4, $16)
            RETURNING *"#,
         run.id,
         run.owner_id,
@@ -102,14 +141,15 @@ pub async fn insert_run(pool: &PgPool, run: &NewRun<'_>, models: &[NewRunModel])
         run.max_output_tokens,
         run.sample_count,
         model_count,
+        run.judge,
     )
     .fetch_one(&mut *tx)
     .await?;
     for (position, m) in models.iter().enumerate() {
         sqlx::query!(
             r#"INSERT INTO run_models (run_id, provider_model_id, position, provider, model_name, display_name,
-                                      price_in_micros_per_mtok, price_out_micros_per_mtok)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"#,
+                                      price_in_micros_per_mtok, price_out_micros_per_mtok, rpm_limit, tpm_limit)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
             run.id,
             m.provider_model_id,
             position as i16,
@@ -118,6 +158,8 @@ pub async fn insert_run(pool: &PgPool, run: &NewRun<'_>, models: &[NewRunModel])
             m.display_name,
             m.price_in_micros_per_mtok,
             m.price_out_micros_per_mtok,
+            m.rpm_limit,
+            m.tpm_limit,
         )
         .execute(&mut *tx)
         .await?;
@@ -314,36 +356,67 @@ pub struct OutboxRow {
     pub provider_model_id: Uuid,
     pub provider: String,
     pub model_name: String,
+    pub rpm_limit: i32,
+    pub tpm_limit: i32,
     pub scorer_type: String,
     pub scorer_config: serde_json::Value,
+    pub judge: Option<serde_json::Value>,
     pub max_output_tokens: i32,
     /// Set when the sweeper gave up on the task: it goes to the dead-letter
     /// topic instead of to the workers.
     pub dead_letter_reason: Option<String>,
 }
 
-/// Locks the oldest pending tasks for publishing. `SKIP LOCKED` means a
-/// second relay takes the next batch instead of waiting or double-publishing.
+/// Locks pending tasks for publishing, fairly: each active run may have at
+/// most `window` tasks queued (sent but unfinished), and the batch takes
+/// runs' oldest pending tasks in turn: every run's first, then every run's
+/// second, and so on. A 100,000-task run can't fill Kafka ahead of a
+/// 50-task run started after it: the small one waits for at most one
+/// window per run, not for the whole big run.
+///
+/// Dead letters skip the window: they go to the dead-letter topic, not to
+/// workers. `SKIP LOCKED` means a second relay takes the next batch instead
+/// of waiting or double-publishing.
 pub async fn claim_pending_tasks(
     tx: &mut Transaction<'_, Postgres>,
     limit: i64,
+    window: i64,
 ) -> sqlx::Result<Vec<OutboxRow>> {
     sqlx::query_as!(
         OutboxRow,
-        r#"SELECT t.id, t.run_id, t.attempt, t.sample_id, t.sample_ordinal, t.prompt, t.expected, t.created_at,
-                  t.provider_model_id, m.provider, m.model_name, r.scorer_type, r.scorer_config,
-                  r.max_output_tokens, t.dead_letter_reason
+        r#"WITH active AS (
+               SELECT r.id,
+                      (SELECT count(*) FROM tasks q WHERE q.run_id = r.id AND q.status = 'queued') AS queued
+               FROM runs r
+               -- A cancelled run's tasks are never sent; the cancellation
+               -- marks them cancelled.
+               WHERE r.status IN ('expanding', 'running')
+           ),
+           picked AS (
+               SELECT p.id, row_number() OVER (PARTITION BY p.run_id ORDER BY p.id) AS turn
+               FROM active a
+               CROSS JOIN LATERAL (
+                   SELECT t.id, t.run_id FROM tasks t
+                   WHERE t.run_id = a.id AND t.status = 'pending' AND t.dead_letter_reason IS NULL
+                   ORDER BY t.id
+                   LIMIT GREATEST($2 - a.queued, 0)
+               ) p
+               UNION ALL
+               SELECT t.id, 0 FROM tasks t JOIN active a ON a.id = t.run_id
+               WHERE t.status = 'pending' AND t.dead_letter_reason IS NOT NULL
+           ),
+           batch AS (SELECT id FROM picked ORDER BY turn, id LIMIT $1)
+           SELECT t.id, t.run_id, t.attempt, t.sample_id, t.sample_ordinal, t.prompt, t.expected, t.created_at,
+                  t.provider_model_id, m.provider, m.model_name, m.rpm_limit, m.tpm_limit,
+                  r.scorer_type, r.scorer_config, r.judge, r.max_output_tokens, t.dead_letter_reason
            FROM tasks t
            JOIN runs r ON r.id = t.run_id
            JOIN run_models m ON m.run_id = t.run_id AND m.provider_model_id = t.provider_model_id
-           WHERE t.status = 'pending'
-             -- A cancelled run's tasks are never sent; the cancellation
-             -- marks them cancelled.
-             AND r.status NOT IN ('cancelling', 'cancelled')
+           WHERE t.id IN (SELECT id FROM batch) AND t.status = 'pending'
            ORDER BY t.id
-           LIMIT $1
            FOR UPDATE OF t SKIP LOCKED"#,
-        limit
+        limit,
+        window
     )
     .fetch_all(&mut **tx)
     .await
@@ -737,10 +810,10 @@ pub async fn insert_rerun(
         r#"INSERT INTO runs (id, owner_id, owner_role, eval_id, eval_name, eval_version, eval_version_id,
                              dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,
                              max_output_tokens, status, sample_count, model_count, total_tasks,
-                             expanded_samples, started_at, retry_of)
+                             expanded_samples, started_at, retry_of, judge)
            SELECT $1, $2, owner_role, eval_id, eval_name, eval_version, eval_version_id,
                   dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,
-                  max_output_tokens, 'running', $4, $5, $6, $4, now(), id
+                  max_output_tokens, 'running', $4, $5, $6, $4, now(), id, judge
            FROM runs WHERE id = $3
            RETURNING *"#,
         new_id,
@@ -756,9 +829,10 @@ pub async fn insert_rerun(
         let n = tasks.iter().filter(|t| t.provider_model_id == *model).count();
         sqlx::query!(
             r#"INSERT INTO run_models (run_id, provider_model_id, position, provider, model_name, display_name,
-                                      price_in_micros_per_mtok, price_out_micros_per_mtok, total)
+                                      price_in_micros_per_mtok, price_out_micros_per_mtok, total,
+                                      rpm_limit, tpm_limit)
                SELECT $1, provider_model_id, $3, provider, model_name, display_name,
-                      price_in_micros_per_mtok, price_out_micros_per_mtok, $4
+                      price_in_micros_per_mtok, price_out_micros_per_mtok, $4, rpm_limit, tpm_limit
                FROM run_models WHERE run_id = $2 AND provider_model_id = $5"#,
             new_id,
             original.id,

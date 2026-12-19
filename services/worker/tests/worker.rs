@@ -39,10 +39,11 @@ fn task(
             provider_model_id: "02000000-0000-7000-8000-000000000000".into(),
             provider: provider as i32,
             model_name: "mock-a".into(),
+            ..Default::default()
         }),
         prompt: prompt.into(),
         expected: expected.map(Into::into),
-        scorer: Some(ev::ScorerSpec { r#type: scorer as i32, config_json: config.into() }),
+        scorer: Some(ev::ScorerSpec { r#type: scorer as i32, config_json: config.into(), judge: None }),
         max_output_tokens: 64,
         created_at_ms: 0,
     }
@@ -118,8 +119,22 @@ async fn runs_scores_and_acknowledges_tasks() {
         "Judge me",
         None,
     );
+    // A judge model is named: the mock grades the answer against the reference.
+    let mut judged = task(
+        Provider::Mock,
+        ScorerType::LlmJudge,
+        r#"{"judge_provider_model_id":"03000000-0000-7000-8000-000000000000","rubric":"Is it right?"}"#,
+        "What is 3 + 3?",
+        Some("6"),
+    );
+    judged.scorer.as_mut().unwrap().judge = Some(ev::TargetModel {
+        provider_model_id: "03000000-0000-7000-8000-000000000000".into(),
+        provider: Provider::Mock as i32,
+        model_name: "mock-judge".into(),
+        ..Default::default()
+    });
     let real = task(Provider::Anthropic, ScorerType::ExactMatch, "", "Hello", Some("Hi"));
-    tasks.extend([regex.clone(), schema.clone(), judge.clone(), real.clone()]);
+    tasks.extend([regex.clone(), schema.clone(), judge.clone(), judged.clone(), real.clone()]);
 
     let producer = prill_messaging::producer(&kafka.brokers, "test").unwrap();
     for t in &tasks {
@@ -179,7 +194,14 @@ async fn runs_scores_and_acknowledges_tasks() {
     assert_eq!(s.score.unwrap().passed, s.output == r#"{"answer": 56}"#);
     let f = failure(&judge);
     assert_eq!((f.kind, f.provider_calls), (ev::FailureKind::ScorerError as i32, 0), "no model call wasted");
-    assert_eq!(failure(&real).kind, ev::FailureKind::InvalidRequest as i32);
+    let s = success(&judged);
+    let score = s.score.unwrap();
+    assert_eq!(score.passed, s.output == "6", "the mock judge grades by the reference");
+    assert!(score.detail.contains("reference answer"), "the judge's reason is kept: {}", score.detail);
+    assert!(s.judge_usage.unwrap().input_tokens > 0, "the judge's tokens are reported");
+    let f = failure(&real);
+    assert_eq!(f.kind, ev::FailureKind::InvalidRequest as i32);
+    assert!(f.message.contains("ANTHROPIC_API_KEY"), "{}", f.message);
 
     // Offsets advance only after results are published: all 25 messages,
     // the junk one included, end up committed.
@@ -316,4 +338,96 @@ async fn claims_heartbeats_and_skips() {
 
     shutdown.cancel();
     running.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn three_workers_share_one_rate_limit() {
+    let (kafka, redis) = tokio::join!(TestRedpanda::start(), prill_testkit::TestRedis::start());
+    // The mock, wrapped to record when each request arrives.
+    let arrivals: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>> = std::sync::Arc::default();
+    let router = mock_llm::router(Behaviour {
+        min_latency: Duration::ZERO,
+        max_latency: Duration::from_millis(10),
+        ..Behaviour::default()
+    })
+    .layer(axum::middleware::from_fn({
+        let arrivals = arrivals.clone();
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            arrivals.lock().unwrap().push(std::time::Instant::now());
+            next.run(req)
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    prill_messaging::ensure_topics(
+        &kafka.brokers,
+        &[TASKS_TOPIC, RESULTS_TOPIC, LEASES_TOPIC],
+        12,
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+
+    // The Catalog's limit for the model: 10 requests per period (1 s here).
+    let model_id = "02000000-0000-7000-8000-000000000000";
+    let mut conn =
+        redis::Client::open(redis.url.as_str()).unwrap().get_multiplexed_async_connection().await.unwrap();
+    redis::cmd("SET")
+        .arg(prill_common::flags::model_limits(model_id))
+        .arg("10 0")
+        .query_async::<()>(&mut conn)
+        .await
+        .unwrap();
+
+    let shutdown = CancellationToken::new();
+    let mut running = Vec::new();
+    for _ in 0..3 {
+        let mut settings = Settings::new(&kafka.brokers, &url);
+        settings.concurrency = 16;
+        settings.redis_url = Some(redis.url.clone());
+        settings.rate_period = Duration::from_secs(1);
+        running.push(tokio::spawn(worker::worker::run(settings, shutdown.clone())));
+    }
+
+    let tasks: Vec<ev::EvalTask> = (0..40)
+        .map(|i| task(Provider::Mock, ScorerType::ExactMatch, "", &format!("What is {i} + 1?"), Some("1")))
+        .collect();
+    let producer = prill_messaging::producer(&kafka.brokers, "test").unwrap();
+    for t in &tasks {
+        let sent =
+            prill_messaging::publish(&producer, TASKS_TOPIC, &t.task_id, prill_messaging::EVAL_TASK_TYPE, t)
+                .unwrap();
+        prill_messaging::delivered(sent).await.unwrap();
+    }
+    let consumer = prill_messaging::consumer(&kafka.brokers, "test-results", "test").unwrap();
+    consumer.subscribe(&[RESULTS_TOPIC]).unwrap();
+    let mut results: HashMap<String, String> = HashMap::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while results.len() < tasks.len() && tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(m)) = tokio::time::timeout(Duration::from_secs(2), consumer.recv()).await {
+            let r: ev::EvalResult = prill_messaging::decode(&m, prill_messaging::EVAL_RESULT_TYPE).unwrap();
+            results.insert(r.task_id.clone(), r.worker_id);
+        }
+    }
+    assert_eq!(results.len(), tasks.len());
+    let workers: std::collections::HashSet<_> = results.values().collect();
+    assert!(workers.len() > 1, "the tasks were spread over the workers: {workers:?}");
+
+    // 10 at once, then 10 a second, across all three workers together.
+    let mut at = arrivals.lock().unwrap().clone();
+    at.sort();
+    assert_eq!(at.len(), 40, "one call per task");
+    let t0 = at[0];
+    for (i, t) in at.iter().enumerate() {
+        let allowed = 10.0 + 10.0 * t.duration_since(t0).as_secs_f64() + 1.0;
+        assert!((i + 1) as f64 <= allowed, "call {} came {:?} after the first", i + 1, t.duration_since(t0));
+    }
+    let span = at[39].duration_since(t0);
+    assert!(span >= Duration::from_millis(2800), "30 calls past the burst need about 3 s: {span:?}");
+
+    shutdown.cancel();
+    for r in running {
+        r.await.unwrap().unwrap();
+    }
 }

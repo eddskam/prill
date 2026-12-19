@@ -23,6 +23,11 @@ pub struct Config {
     #[arg(long, env = "CATALOG_MAX_UPLOAD_BYTES", default_value_t = 50 * 1024 * 1024)]
     pub max_upload_bytes: usize,
 
+    /// Redis to mirror each model's rate limits into, for the Workers'
+    /// shared limiter. Unset: Workers use the copy in each task.
+    #[arg(long, env = "CATALOG_REDIS_URL")]
+    pub redis_url: Option<String>,
+
     #[command(flatten)]
     pub s3: S3Config,
 

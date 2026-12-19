@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO run_models (run_id, provider_model_id, position, provider, model_name, display_name,\n                                      price_in_micros_per_mtok, price_out_micros_per_mtok, rpm_limit, tpm_limit)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int2",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "57370644ee446e245a2f1e8032c40f3d8c05f5696ebc214060725cafef30fcc5"
+}

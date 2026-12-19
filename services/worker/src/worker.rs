@@ -30,9 +30,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::Settings;
 use crate::gate::{Decision, Gate};
+use crate::limiter::{Hold, Limiter};
 use crate::offsets::OffsetTracker;
 use crate::pipeline::Pipeline;
-use crate::provider::{MessagesClient, Providers, RetryPolicy};
+use crate::provider::{Providers, RetryPolicy};
 
 pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Result<()> {
     let topics =
@@ -42,11 +43,13 @@ pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Res
         .context("creating Kafka topics")?;
 
     let retry = RetryPolicy { max_attempts: settings.provider_max_attempts, ..RetryPolicy::default() };
+    let limiter = Arc::new(
+        Limiter::new(settings.redis_url.as_deref(), settings.rate_period)
+            .context("invalid WORKER_REDIS_URL")?,
+    );
     let pipeline = Arc::new(Pipeline {
-        providers: Providers {
-            mock: MessagesClient::mock(&settings.mock_llm_url, settings.provider_timeout, retry)
-                .context("building HTTP client")?,
-        },
+        providers: Providers::new(&settings.endpoints, settings.provider_timeout, retry, limiter)
+            .context("building HTTP client")?,
         worker_id: settings.worker_id.clone(),
     });
     let consumer = Arc::new(prill_messaging::consumer(
@@ -63,7 +66,13 @@ pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Res
     let tracker = Arc::new(Mutex::new(OffsetTracker::default()));
     let slots = Arc::new(Semaphore::new(settings.concurrency));
     let mut running = JoinSet::new();
-    tracing::info!(worker_id = %settings.worker_id, concurrency = settings.concurrency, "worker started");
+    tracing::info!(
+        worker_id = %settings.worker_id,
+        concurrency = settings.concurrency,
+        providers = ?pipeline.providers,
+        shared_rate_limits = settings.redis_url.is_some(),
+        "worker started"
+    );
 
     loop {
         // Wait for a free slot before reading, so Kafka holds the backlog.
@@ -188,9 +197,11 @@ impl TaskContext {
     }
 
     /// Runs the task, renewing its lease every `heartbeat_interval` for up to
-    /// `max_hold`. `None` if the task panicked.
+    /// `max_hold` past its last sign of progress (see [`Hold`]). `None` if
+    /// the task panicked.
     async fn process_with_heartbeats(&self, task: &ev::EvalTask) -> Option<ev::EvalResult> {
-        let work = AssertUnwindSafe(self.pipeline.process(task)).catch_unwind();
+        let hold = Hold::new();
+        let work = AssertUnwindSafe(self.pipeline.process(task, &hold)).catch_unwind();
         tokio::pin!(work);
         let started = tokio::time::Instant::now();
         let mut beats = tokio::time::interval_at(started + self.heartbeat_interval, self.heartbeat_interval);
@@ -211,7 +222,7 @@ impl TaskContext {
                     };
                 }
                 now = beats.tick() => {
-                    if now - started < self.max_hold {
+                    if now.saturating_duration_since(hold.since()) < self.max_hold {
                         // Fire and forget: a lost heartbeat is covered by the next.
                         let beat = self.claim(task, ev::ClaimKind::Heartbeat);
                         let key = &task.task_id;

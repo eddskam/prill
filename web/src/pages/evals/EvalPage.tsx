@@ -1,7 +1,7 @@
 import { Pencil, Play } from "lucide-react";
 import { Link, useParams } from "react-router";
 
-import { items, useEval, useEvalSnapshot, useRuns } from "@/api/queries";
+import { items, useEval, useEvalSnapshot, useModels, useRuns } from "@/api/queries";
 import { ErrorState, LoadMore, PageHeader, PageLoading } from "@/components/app/States";
 import { SCORERS } from "@/components/evals/ScorerEditor";
 import { RunsTable } from "@/components/runs/RunsTable";
@@ -15,6 +15,7 @@ export function EvalPage() {
   const detail = useEval(evalId);
   const snap = useEvalSnapshot(evalId);
   const runs = useRuns(evalId);
+  const models = useModels(true);
 
   if (detail.isPending) return <PageLoading />;
   if (detail.isError) return <ErrorState error={detail.error} retry={() => detail.refetch()} />;
@@ -81,14 +82,28 @@ export function EvalPage() {
               <div className="text-muted-foreground text-xs">Scorer</div>
               <div className="flex flex-wrap items-center gap-1.5">
                 {scorer}
-                {Object.entries(latest.scorer.config).map(([k, v]) =>
-                  k === "schema" ? null : (
+                {Object.entries(latest.scorer.config).map(([k, v]) => {
+                  if (k === "schema" || k === "rubric") return null;
+                  if (k === "judge_provider_model_id") {
+                    const judge = models.data?.find((m) => m.id === v);
+                    return (
+                      <Badge key={k} variant="secondary">
+                        judge: {judge?.display_name ?? String(v)}
+                      </Badge>
+                    );
+                  }
+                  return (
                     <Badge key={k} variant="secondary" className="font-mono text-[11px]">
                       {k}: {JSON.stringify(v)}
                     </Badge>
-                  ),
-                )}
+                  );
+                })}
               </div>
+              {typeof latest.scorer.config.rubric === "string" && (
+                <p className="text-muted-foreground mt-1 text-xs whitespace-pre-wrap">
+                  {latest.scorer.config.rubric}
+                </p>
+              )}
             </div>
             <div>
               <div className="text-muted-foreground text-xs">Versions</div>

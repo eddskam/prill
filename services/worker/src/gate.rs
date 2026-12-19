@@ -7,15 +7,13 @@
 //! simply runs; the gate stays out of the way for a while before trying
 //! Redis again, so an outage doesn't slow every task down.
 
-use std::sync::Mutex as StdMutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use prill_common::flags;
 use prill_proto::events::v1 as ev;
-use redis::aio::ConnectionManager;
-use tokio::sync::Mutex;
 
-const REDIS_TIMEOUT: Duration = Duration::from_secs(1);
+use crate::redis_conn::{SharedRedis, TIMEOUT as REDIS_TIMEOUT};
+
 /// How long to leave Redis alone after it failed.
 const BACKOFF: Duration = Duration::from_secs(10);
 
@@ -31,24 +29,20 @@ pub enum Decision {
 }
 
 pub struct Gate {
-    client: Option<redis::Client>,
-    conn: Mutex<Option<ConnectionManager>>,
-    failed_at: StdMutex<Option<Instant>>,
+    redis: SharedRedis,
     max_deliveries: u32,
 }
 
 impl Gate {
     pub fn new(redis_url: Option<&str>, max_deliveries: u32) -> anyhow::Result<Self> {
         Ok(Gate {
-            client: redis_url.map(redis::Client::open).transpose()?,
-            conn: Mutex::new(None),
-            failed_at: StdMutex::new(None),
+            redis: SharedRedis::new(redis_url, BACKOFF, "skipping cancel and redelivery checks for a while")?,
             max_deliveries,
         })
     }
 
     pub async fn check(&self, task: &ev::EvalTask) -> Decision {
-        let Some(mut conn) = self.connection().await else { return Decision::Run };
+        let Some(mut conn) = self.redis.connection().await else { return Decision::Run };
         let cancelled = flags::run_cancelled(&task.run_id);
         let deliveries = flags::deliveries(&task.task_id, task.attempt);
         let mut pipe = redis::pipe();
@@ -67,43 +61,13 @@ impl Gate {
             Ok(Ok((None, n))) if n > u64::from(self.max_deliveries) => Decision::SkipOverDelivered(n),
             Ok(Ok(_)) => Decision::Run,
             Ok(Err(e)) => {
-                self.failed(&format!("redis error: {e}"));
+                self.redis.failed(&format!("redis error: {e}"));
                 Decision::Run
             }
             Err(_) => {
-                self.failed("redis timed out");
+                self.redis.failed("redis timed out");
                 Decision::Run
             }
         }
-    }
-
-    async fn connection(&self) -> Option<ConnectionManager> {
-        let client = self.client.as_ref()?;
-        if self.failed_at.lock().expect("gate lock").is_some_and(|t| t.elapsed() < BACKOFF) {
-            return None;
-        }
-        let mut conn = self.conn.lock().await;
-        if conn.is_none() {
-            match tokio::time::timeout(REDIS_TIMEOUT * 2, client.get_connection_manager()).await {
-                Ok(Ok(c)) => *conn = Some(c),
-                Ok(Err(e)) => {
-                    self.failed(&format!("redis unavailable: {e}"));
-                    return None;
-                }
-                Err(_) => {
-                    self.failed("redis connection timed out");
-                    return None;
-                }
-            }
-        }
-        conn.clone()
-    }
-
-    fn failed(&self, why: &str) {
-        let mut at = self.failed_at.lock().expect("gate lock");
-        if at.is_none_or(|t| t.elapsed() >= BACKOFF) {
-            tracing::warn!(why, "skipping cancel and redelivery checks for a while");
-        }
-        *at = Some(Instant::now());
     }
 }

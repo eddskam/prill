@@ -10,6 +10,9 @@
 //! `x-mock-expected-b64` header; the mock answers it correctly for roughly
 //! `accuracy` of prompts and wrongly otherwise. Real adapters never send it.
 //!
+//! As an LLM judge, the mock answers the `x-mock-verdict-b64` header
+//! verbatim: the Worker puts the verdict a careful judge would give there.
+//!
 //! A prompt containing `hang_marker` (when set) is never answered: the
 //! request just waits, as a stuck provider would. Tests and the chaos script
 //! use it to exercise workers' leases.
@@ -27,6 +30,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub const EXPECTED_HEADER: &str = "x-mock-expected-b64";
+pub const VERDICT_HEADER: &str = "x-mock-verdict-b64";
 
 #[derive(Debug, Clone)]
 pub struct Behaviour {
@@ -138,11 +142,16 @@ async fn messages(State(b): State<Behaviour>, headers: HeaderMap, body: axum::bo
     let seed = fnv1a(&[req.model.as_bytes(), b"\0", prompt.as_bytes()]);
     tokio::time::sleep(latency(&b, seed)).await;
 
-    let expected = headers
-        .get(EXPECTED_HEADER)
-        .and_then(|v| STANDARD.decode(v.as_bytes()).ok())
-        .and_then(|bytes| String::from_utf8(bytes).ok());
-    let mut answer = answer(&b, seed, &prompt, expected.as_deref());
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| STANDARD.decode(v.as_bytes()).ok())
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+    };
+    let mut answer = match header(VERDICT_HEADER) {
+        Some(verdict) => verdict,
+        None => answer(&b, seed, &prompt, header(EXPECTED_HEADER).as_deref()),
+    };
     // Roughly 4 characters per token, like real tokenizers on English text.
     let max_chars = (req.max_tokens as usize).saturating_mul(4);
     let stop_reason = if answer.chars().count() > max_chars {
@@ -293,6 +302,24 @@ mod tests {
         let hung =
             tokio::time::timeout(Duration::from_millis(300), call(b, body("m", "x [hang] y"), None)).await;
         assert!(hung.is_err(), "a marked prompt gets no answer");
+    }
+
+    #[tokio::test]
+    async fn as_a_judge_it_answers_the_verdict_header() {
+        let verdict = r#"{"pass": true, "score": 1.0, "reason": "ok"}"#;
+        let req = Request::post("/v1/messages")
+            .header("content-type", "application/json")
+            .header(VERDICT_HEADER, STANDARD.encode(verdict))
+            .header(EXPECTED_HEADER, STANDARD.encode("ignored"));
+        let body =
+            json!({"model": "m", "max_tokens": 512, "messages": [{"role": "user", "content": "grade"}]});
+        let res = router(Behaviour { accuracy: 0.0, ..fast() })
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let r: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(r["content"][0]["text"], verdict);
     }
 
     #[tokio::test]

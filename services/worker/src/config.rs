@@ -3,6 +3,8 @@ use std::time::Duration;
 use clap::Parser;
 use prill_messaging::Topics;
 
+use crate::provider::Endpoints;
+
 /// Worker configuration, from flags or environment variables.
 #[derive(Debug, Clone, Parser)]
 #[command(name = "worker", about = "Prill Worker: runs eval tasks from Kafka")]
@@ -41,6 +43,29 @@ pub struct Config {
     /// Deliveries of one attempt before the worker refuses it.
     #[arg(long, env = "WORKER_MAX_DELIVERIES", default_value_t = 3)]
     pub max_deliveries: u32,
+
+    /// Anthropic models run only on workers with a key.
+    #[arg(long, env = "ANTHROPIC_API_KEY", hide_env_values = true)]
+    pub anthropic_api_key: Option<String>,
+
+    #[arg(long, env = "ANTHROPIC_BASE_URL", default_value = "https://api.anthropic.com")]
+    pub anthropic_base_url: String,
+
+    /// OpenAI models run only on workers with a key.
+    #[arg(long, env = "OPENAI_API_KEY", hide_env_values = true)]
+    pub openai_api_key: Option<String>,
+
+    #[arg(long, env = "OPENAI_BASE_URL", default_value = "https://api.openai.com")]
+    pub openai_base_url: String,
+
+    /// An Ollama server (e.g. http://127.0.0.1:11434); Ollama models run
+    /// only on workers that have one.
+    #[arg(long, env = "OLLAMA_URL")]
+    pub ollama_url: Option<String>,
+
+    /// The period the per-minute rate limits refill over. Only tests change it.
+    #[arg(long, env = "WORKER_RATE_PERIOD_MS", default_value_t = 60_000, hide = true)]
+    pub rate_period_ms: u64,
 }
 
 /// Runtime knobs, separate from `Config` so tests can build them directly.
@@ -52,7 +77,7 @@ pub struct Settings {
     pub consumer_group: String,
     pub worker_id: String,
     pub concurrency: usize,
-    pub mock_llm_url: String,
+    pub endpoints: Endpoints,
     pub provider_timeout: Duration,
     pub provider_max_attempts: u32,
     /// How long shutdown waits for running tasks before abandoning them
@@ -65,6 +90,8 @@ pub struct Settings {
     /// then), so the worker lets the lease lapse and the Orchestrator retries.
     pub max_hold: Duration,
     pub max_deliveries: u32,
+    /// What "per minute" means for rate limits: a minute, except in tests.
+    pub rate_period: Duration,
 }
 
 impl Settings {
@@ -76,7 +103,7 @@ impl Settings {
             consumer_group: "workers".into(),
             worker_id: format!("worker-{}", &uuid::Uuid::now_v7().simple().to_string()[20..]),
             concurrency: 32,
-            mock_llm_url: mock_llm_url.into(),
+            endpoints: Endpoints::mock_only(mock_llm_url),
             provider_timeout: Duration::from_secs(60),
             provider_max_attempts: 3,
             drain_timeout: Duration::from_secs(30),
@@ -84,11 +111,14 @@ impl Settings {
             heartbeat_interval: Duration::from_secs(20),
             max_hold: max_hold(Duration::from_secs(60), 3),
             max_deliveries: 3,
+            rate_period: Duration::from_secs(60),
         }
     }
 }
 
-/// Every attempt timing out, plus backoff and scoring to spare.
+/// Every attempt of one call timing out, plus backoff and scoring to spare.
+/// The hold restarts with each call (and while a call waits for rate-limit
+/// tokens), so a judged task's second call gets the same allowance.
 pub fn max_hold(provider_timeout: Duration, attempts: u32) -> Duration {
     provider_timeout * attempts + Duration::from_secs(30)
 }
@@ -106,6 +136,13 @@ impl From<&Config> for Settings {
         s.heartbeat_interval = Duration::from_secs(c.heartbeat_secs.max(1));
         s.max_hold = max_hold(s.provider_timeout, s.provider_max_attempts);
         s.max_deliveries = c.max_deliveries.max(1);
+        let key = |k: &Option<String>| k.as_ref().map(|k| k.trim().to_owned()).filter(|k| !k.is_empty());
+        s.endpoints.anthropic_url = c.anthropic_base_url.clone();
+        s.endpoints.anthropic_key = key(&c.anthropic_api_key);
+        s.endpoints.openai_url = c.openai_base_url.clone();
+        s.endpoints.openai_key = key(&c.openai_api_key);
+        s.endpoints.ollama_url = key(&c.ollama_url);
+        s.rate_period = Duration::from_millis(c.rate_period_ms.max(1));
         s
     }
 }

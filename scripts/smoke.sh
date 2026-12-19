@@ -105,6 +105,28 @@ step "per-sample results: the failures"
 call "$BASE/runs/$RUN_ID/results?outcome=failed&limit=3" | jq -r '.items[] | "  #\(.sample_ordinal) \(.prompt[0:40])...  expected \(.expected)  got \(.output)"'
 call "$BASE/runs?eval_id=$EVAL_ID" | jq -c '{runs: [.items[] | {status, total_tasks}]}'
 
+step "LLM judge: the priced mock grades the free mock's answers"
+ECHO_ID=$(call "$BASE/provider-models" | jq -r '.[] | select(.model_name == "mock-echo") | .id')
+JUDGED=$(call -X POST "$BASE/evals" -H 'content-type: application/json' -d "{
+  \"name\": \"arithmetic-judged\",
+  \"dataset_version_id\": \"$DV1\",
+  \"prompt_template\": \"{{input}}\",
+  \"scorer\": {\"type\": \"llm_judge\", \"config\": {
+    \"judge_provider_model_id\": \"$SLOPPY_ID\", \"rubric\": \"Pass if the answer is the right number.\"}}
+}" | jq -r .eval_id)
+JRUN_ID=$(call -X POST "$BASE/runs" -H 'content-type: application/json' \
+  -d "{\"eval_id\": \"$JUDGED\", \"model_ids\": [\"$ECHO_ID\"]}" | jq -r .id)
+for _ in $(seq 1 60); do
+  [[ $(call "$BASE/runs/$JRUN_ID" | jq -r .status) == completed ]] && break
+  sleep 1
+done
+JSUM=$(call "$BASE/runs/$JRUN_ID/summary")
+echo "$JSUM" | jq -r '.models[] | "  \(.display_name): \(.counts.passed) passed, \(.counts.failed) failed, \(.counts.errored) errored; judging cost $\(.judge_cost_usd)"'
+echo "$JSUM" | jq -r '"  judge \(.judge.display_name): $\(.judge.cost_usd) of $\(.cost_usd) total"'
+echo "$JSUM" | jq -e '.progress.state == "completed" and .judge.cost_micros > 0 and .cost_micros == .judge.cost_micros' >/dev/null \
+  || { echo "the judged run didn't complete with its judge's cost" >&2; exit 1; }
+call "$BASE/runs/$JRUN_ID/results?limit=2" | jq -r '.items[] | "  #\(.sample_ordinal) got \(.output)  judge: \(.score_detail)"'
+
 step "errors use one JSON shape"
 curl -sS -b "$JAR" "$BASE/datasets/00000000-0000-7000-8000-000000000000" | jq -c .
 

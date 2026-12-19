@@ -17,6 +17,14 @@ pub struct StartedRun<'a> {
     pub total_tasks: i32,
     pub created_at: DateTime<Utc>,
     pub models: Vec<StartedModel<'a>>,
+    pub judge: Option<StartedJudge<'a>>,
+}
+
+/// An llm_judge run's judge, priced at the run's creation.
+pub struct StartedJudge<'a> {
+    pub display_name: &'a str,
+    pub price_in_micros_per_mtok: i64,
+    pub price_out_micros_per_mtok: i64,
 }
 
 pub struct StartedModel<'a> {
@@ -35,12 +43,17 @@ pub struct StartedModel<'a> {
 pub async fn apply_run_started(pool: &PgPool, r: &StartedRun<'_>) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     sqlx::query!(
-        r#"INSERT INTO runs (id, owner_id, eval_id, eval_name, eval_version, dataset_name, total_tasks, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        r#"INSERT INTO runs (id, owner_id, eval_id, eval_name, eval_version, dataset_name, total_tasks, created_at,
+                             judge_display_name, judge_price_in_micros_per_mtok, judge_price_out_micros_per_mtok)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
            ON CONFLICT (id) DO UPDATE SET
              owner_id = EXCLUDED.owner_id, eval_id = EXCLUDED.eval_id, eval_name = EXCLUDED.eval_name,
              eval_version = EXCLUDED.eval_version, dataset_name = EXCLUDED.dataset_name,
-             total_tasks = EXCLUDED.total_tasks, created_at = EXCLUDED.created_at, updated_at = now()"#,
+             total_tasks = EXCLUDED.total_tasks, created_at = EXCLUDED.created_at,
+             judge_display_name = EXCLUDED.judge_display_name,
+             judge_price_in_micros_per_mtok = EXCLUDED.judge_price_in_micros_per_mtok,
+             judge_price_out_micros_per_mtok = EXCLUDED.judge_price_out_micros_per_mtok,
+             updated_at = now()"#,
         r.run_id,
         r.owner_id,
         r.eval_id,
@@ -49,6 +62,9 @@ pub async fn apply_run_started(pool: &PgPool, r: &StartedRun<'_>) -> sqlx::Resul
         r.dataset_name,
         r.total_tasks,
         r.created_at,
+        r.judge.as_ref().map(|j| j.display_name),
+        r.judge.as_ref().map_or(0, |j| j.price_in_micros_per_mtok),
+        r.judge.as_ref().map_or(0, |j| j.price_out_micros_per_mtok),
     )
     .execute(&mut *tx)
     .await?;
@@ -139,6 +155,9 @@ pub struct NewResult<'a> {
     pub input_tokens: i32,
     pub output_tokens: i32,
     pub provider_calls: i32,
+    /// What the LLM judge used grading this task.
+    pub judge_input_tokens: i32,
+    pub judge_output_tokens: i32,
     pub error_kind: Option<&'a str>,
     pub error_message: Option<&'a str>,
     pub finished_at: Option<DateTime<Utc>>,
@@ -170,8 +189,9 @@ pub async fn record_result(pool: &PgPool, r: &NewResult<'_>) -> sqlx::Result<boo
         r#"INSERT INTO task_results (task_id, run_id, provider_model_id, sample_id, sample_ordinal, attempt,
                                     worker_id, prompt, expected, outcome, output, score, score_detail,
                                     latency_ms, input_tokens, output_tokens, provider_calls, error_kind,
-                                    error_message, finished_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+                                    error_message, finished_at, judge_input_tokens, judge_output_tokens)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+                   $21, $22)
            ON CONFLICT (task_id) DO NOTHING
            RETURNING task_id"#,
         r.task_id,
@@ -194,6 +214,8 @@ pub async fn record_result(pool: &PgPool, r: &NewResult<'_>) -> sqlx::Result<boo
         r.error_kind,
         r.error_message,
         r.finished_at,
+        r.judge_input_tokens,
+        r.judge_output_tokens,
     )
     .fetch_optional(&mut *tx)
     .await?
@@ -209,7 +231,8 @@ pub async fn record_result(pool: &PgPool, r: &NewResult<'_>) -> sqlx::Result<boo
     sqlx::query!(
         r#"UPDATE run_models SET
              passed = passed + $3, failed = failed + $4, errored = errored + $5,
-             score_sum = score_sum + $6, input_tokens = input_tokens + $7, output_tokens = output_tokens + $8
+             score_sum = score_sum + $6, input_tokens = input_tokens + $7, output_tokens = output_tokens + $8,
+             judge_input_tokens = judge_input_tokens + $9, judge_output_tokens = judge_output_tokens + $10
            WHERE run_id = $1 AND provider_model_id = $2"#,
         r.run_id,
         r.provider_model_id,
@@ -219,6 +242,8 @@ pub async fn record_result(pool: &PgPool, r: &NewResult<'_>) -> sqlx::Result<boo
         r.score.unwrap_or(0.0),
         i64::from(r.input_tokens),
         i64::from(r.output_tokens),
+        i64::from(r.judge_input_tokens),
+        i64::from(r.judge_output_tokens),
     )
     .execute(&mut *tx)
     .await?;
@@ -270,18 +295,41 @@ pub struct ModelRow {
     pub score_sum: f64,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    pub judge_input_tokens: i64,
+    pub judge_output_tokens: i64,
 }
 
 pub async fn run_models(db: impl PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Vec<ModelRow>> {
     sqlx::query_as!(
         ModelRow,
         r#"SELECT provider_model_id, provider, model_name, display_name, price_in_micros_per_mtok,
-                  price_out_micros_per_mtok, total, passed, failed, errored, score_sum, input_tokens, output_tokens
+                  price_out_micros_per_mtok, total, passed, failed, errored, score_sum, input_tokens, output_tokens,
+                  judge_input_tokens, judge_output_tokens
            FROM run_models WHERE run_id = $1
            ORDER BY position NULLS LAST, provider_model_id"#,
         run_id
     )
     .fetch_all(db)
+    .await
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct JudgeRow {
+    pub display_name: Option<String>,
+    pub price_in_micros_per_mtok: i64,
+    pub price_out_micros_per_mtok: i64,
+}
+
+/// The run's judge, if it has one (and its RunStarted has arrived).
+pub async fn run_judge(db: impl PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Option<JudgeRow>> {
+    sqlx::query_as!(
+        JudgeRow,
+        r#"SELECT judge_display_name AS display_name, judge_price_in_micros_per_mtok AS price_in_micros_per_mtok,
+                  judge_price_out_micros_per_mtok AS price_out_micros_per_mtok
+           FROM runs WHERE id = $1 AND judge_display_name IS NOT NULL"#,
+        run_id
+    )
+    .fetch_optional(db)
     .await
 }
 

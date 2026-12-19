@@ -25,8 +25,14 @@ export function formatPrice(microsPerMTok: number) {
  * An error kind for people: `rate_limited` -> "rate limited". A dead-lettered
  * task is one whose every attempt was lost (crashed or hung Workers).
  */
+const ERROR_KINDS: Record<string, string> = {
+  dead_lettered: "gave up after 3 attempts",
+  refused: "model declined",
+  no_answer: "ran out of tokens before answering",
+};
+
 export function errorKindLabel(kind: string) {
-  return kind === "dead_lettered" ? "gave up after 3 attempts" : kind.replaceAll("_", " ");
+  return ERROR_KINDS[kind] ?? kind.replaceAll("_", " ");
 }
 
 export function formatPercent(ratio: number | null | undefined, digits = 1) {

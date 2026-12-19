@@ -9,6 +9,7 @@
 //! cancellation marker splits a run's results at the same point for both:
 //! what came before it counts, what came after doesn't.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use prill_messaging::rdkafka::Message as _;
@@ -16,6 +17,7 @@ use prill_messaging::rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
 use prill_messaging::rdkafka::message::BorrowedMessage;
 use prill_proto::events::v1 as ev;
 use sqlx::PgPool;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -26,6 +28,8 @@ const MAX_ERROR_CHARS: usize = 2_000;
 pub struct ResultsConsumer {
     pub pool: PgPool,
     pub consumer: StreamConsumer,
+    /// A finished task opens a slot in its run's window: the relay refills.
+    pub relay_wakeup: Arc<Notify>,
 }
 
 impl ResultsConsumer {
@@ -89,6 +93,7 @@ impl ResultsConsumer {
         loop {
             match repo::record_outcome(&self.pool, &outcome).await {
                 Ok(Recorded::Applied { run_completed }) => {
+                    self.relay_wakeup.notify_one();
                     if run_completed {
                         tracing::info!(run_id = %result.run_id, "run completed");
                     }
@@ -160,6 +165,8 @@ fn failure_kind(k: ev::FailureKind) -> &'static str {
         ev::FailureKind::InvalidRequest => "invalid_request",
         ev::FailureKind::ScorerError => "scorer_error",
         ev::FailureKind::DeadLettered => repo::DEAD_LETTERED,
+        ev::FailureKind::Refused => "refused",
+        ev::FailureKind::NoAnswer => "no_answer",
         ev::FailureKind::Unspecified => "unknown",
     }
 }

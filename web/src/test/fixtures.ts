@@ -71,7 +71,8 @@ export function progress(
   };
 }
 
-export const summary = (p: RunProgress): RunSummary => ({
+/** With `judged`, an LLM judge graded the answers: its cost is added. */
+export const summary = (p: RunProgress, judged = false): RunSummary => ({
   progress: p,
   models:
     p.state === "running"
@@ -91,6 +92,8 @@ export const summary = (p: RunProgress): RunSummary => ({
             output_tokens: 90,
             cost_micros: 4_050,
             cost_usd: 0.00405,
+            judge_cost_micros: judged ? 2_700 : 0,
+            judge_cost_usd: judged ? 0.0027 : 0,
             errors: [{ kind: "timeout", count: 1 }],
           },
           {
@@ -107,11 +110,14 @@ export const summary = (p: RunProgress): RunSummary => ({
             output_tokens: 100,
             cost_micros: 0,
             cost_usd: 0,
+            judge_cost_micros: judged ? 3_000 : 0,
+            judge_cost_usd: judged ? 0.003 : 0,
             errors: [],
           },
         ],
-  cost_micros: p.state === "running" ? 0 : 4_050,
+  cost_micros: p.state === "running" ? 0 : 4_050 + (judged ? 5_700 : 0),
   cost_usd: 0,
+  judge: judged ? { display_name: "Mock judge", cost_micros: 5_700, cost_usd: 0.0057 } : null,
 });
 
 export const result = (ordinal: number, outcome: TaskResult["outcome"], model = "m-a"): TaskResult => ({

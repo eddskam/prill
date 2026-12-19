@@ -310,6 +310,17 @@
             "name": "retry_of"
           }
         }
+      },
+      {
+        "ordinal": 28,
+        "name": "judge",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "judge"
+          }
+        }
       }
     ],
     "parameters": {
@@ -345,6 +356,7 @@
       true,
       true,
       false,
+      true,
       true
     ]
   },

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT t.id, t.run_id, t.attempt, t.sample_id, t.sample_ordinal, t.prompt, t.expected, t.created_at,\n                  t.provider_model_id, m.provider, m.model_name, r.scorer_type, r.scorer_config,\n                  r.max_output_tokens, t.dead_letter_reason\n           FROM tasks t\n           JOIN runs r ON r.id = t.run_id\n           JOIN run_models m ON m.run_id = t.run_id AND m.provider_model_id = t.provider_model_id\n           WHERE t.status = 'pending'\n             -- A cancelled run's tasks are never sent; the cancellation\n             -- marks them cancelled.\n             AND r.status NOT IN ('cancelling', 'cancelled')\n           ORDER BY t.id\n           LIMIT $1\n           FOR UPDATE OF t SKIP LOCKED",
+  "query": "WITH active AS (\n               SELECT r.id,\n                      (SELECT count(*) FROM tasks q WHERE q.run_id = r.id AND q.status = 'queued') AS queued\n               FROM runs r\n               -- A cancelled run's tasks are never sent; the cancellation\n               -- marks them cancelled.\n               WHERE r.status IN ('expanding', 'running')\n           ),\n           picked AS (\n               SELECT p.id, row_number() OVER (PARTITION BY p.run_id ORDER BY p.id) AS turn\n               FROM active a\n               CROSS JOIN LATERAL (\n                   SELECT t.id, t.run_id FROM tasks t\n                   WHERE t.run_id = a.id AND t.status = 'pending' AND t.dead_letter_reason IS NULL\n                   ORDER BY t.id\n                   LIMIT GREATEST($2 - a.queued, 0)\n               ) p\n               UNION ALL\n               SELECT t.id, 0 FROM tasks t JOIN active a ON a.id = t.run_id\n               WHERE t.status = 'pending' AND t.dead_letter_reason IS NOT NULL\n           ),\n           batch AS (SELECT id FROM picked ORDER BY turn, id LIMIT $1)\n           SELECT t.id, t.run_id, t.attempt, t.sample_id, t.sample_ordinal, t.prompt, t.expected, t.created_at,\n                  t.provider_model_id, m.provider, m.model_name, m.rpm_limit, m.tpm_limit,\n                  r.scorer_type, r.scorer_config, r.judge, r.max_output_tokens, t.dead_letter_reason\n           FROM tasks t\n           JOIN runs r ON r.id = t.run_id\n           JOIN run_models m ON m.run_id = t.run_id AND m.provider_model_id = t.provider_model_id\n           WHERE t.id IN (SELECT id FROM batch) AND t.status = 'pending'\n           ORDER BY t.id\n           FOR UPDATE OF t SKIP LOCKED",
   "describe": {
     "columns": [
       {
@@ -126,6 +126,28 @@
       },
       {
         "ordinal": 11,
+        "name": "rpm_limit",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "rpm_limit"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "tpm_limit",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "tpm_limit"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
         "name": "scorer_type",
         "type_info": "Text",
         "origin": {
@@ -136,7 +158,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 14,
         "name": "scorer_config",
         "type_info": "Jsonb",
         "origin": {
@@ -147,7 +169,18 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 15,
+        "name": "judge",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "judge"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
         "name": "max_output_tokens",
         "type_info": "Int4",
         "origin": {
@@ -158,7 +191,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 17,
         "name": "dead_letter_reason",
         "type_info": "Text",
         "origin": {
@@ -171,6 +204,7 @@
     ],
     "parameters": {
       "Left": [
+        "Int8",
         "Int8"
       ]
     },
@@ -189,8 +223,11 @@
       false,
       false,
       false,
+      false,
+      true,
+      false,
       true
     ]
   },
-  "hash": "7975fb610a9781d457aa01be38304c0ed80117d4bde86f08e39ec30d172c284d"
+  "hash": "b292e18ed1f0b7649c04608fbcd81349a5ebcbfe9433aff146789c6bc96e06d9"
 }

@@ -1,3 +1,4 @@
+import { useModels } from "@/api/queries";
 import type { Scorer, ScorerType } from "@/api/types";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -19,9 +20,8 @@ export const SCORERS: { type: ScorerType; label: string; help: string; disabled?
   },
   {
     type: "llm_judge",
-    label: "LLM judge (coming soon)",
-    help: "Another model grades the output.",
-    disabled: true,
+    label: "LLM judge",
+    help: "Another model grades each answer against your rubric, and the expected answer when a sample has one. The judge's calls cost tokens too.",
   },
 ];
 
@@ -32,6 +32,8 @@ export type ScorerDraft = {
   trim: boolean;
   pattern: string;
   schema: string;
+  judgeModelId: string;
+  rubric: string;
 };
 
 export const defaultDraft: ScorerDraft = {
@@ -40,6 +42,8 @@ export const defaultDraft: ScorerDraft = {
   trim: true,
   pattern: "",
   schema: '{\n  "type": "object"\n}',
+  judgeModelId: "",
+  rubric: "",
 };
 
 export function draftFrom(s: Scorer): ScorerDraft {
@@ -50,6 +54,8 @@ export function draftFrom(s: Scorer): ScorerDraft {
     trim: c.trim_whitespace !== false,
     pattern: typeof c.pattern === "string" ? c.pattern : "",
     schema: c.schema ? JSON.stringify(c.schema, null, 2) : defaultDraft.schema,
+    judgeModelId: typeof c.judge_provider_model_id === "string" ? c.judge_provider_model_id : "",
+    rubric: typeof c.rubric === "string" ? c.rubric : "",
   };
 }
 
@@ -77,7 +83,11 @@ export function toScorer(d: ScorerDraft): { scorer?: Scorer; error?: string } {
       return { scorer: { type: d.type, config: { schema } } };
     }
     case "llm_judge":
-      return { error: "LLM judges arrive on Day 10." };
+      if (!d.judgeModelId) return { error: "Pick a judge model." };
+      if (!d.rubric.trim()) return { error: "Write a rubric for the judge." };
+      return {
+        scorer: { type: d.type, config: { judge_provider_model_id: d.judgeModelId, rubric: d.rubric } },
+      };
   }
 }
 
@@ -133,6 +143,7 @@ export function ScorerEditor({
           />
         </div>
       )}
+      {value.type === "llm_judge" && <JudgeFields value={value} set={set} />}
       {(value.type === "exact_match" || value.type === "regex") && (
         <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
           <label className="flex items-center gap-2">
@@ -150,7 +161,43 @@ export function ScorerEditor({
           )}
         </div>
       )}
-      {error && value.type !== "llm_judge" && <p className="text-destructive text-xs">{error}</p>}
+      {error && <p className="text-destructive text-xs">{error}</p>}
     </div>
+  );
+}
+
+function JudgeFields({ value, set }: { value: ScorerDraft; set: (p: Partial<ScorerDraft>) => void }) {
+  const models = useModels();
+  return (
+    <>
+      <div className="grid gap-2">
+        <Label>Judge model</Label>
+        <Select value={value.judgeModelId} onValueChange={(id) => set({ judgeModelId: id })}>
+          <SelectTrigger aria-label="Judge model" className="w-full">
+            <SelectValue placeholder={models.isPending ? "Loading models…" : "Choose a model"} />
+          </SelectTrigger>
+          <SelectContent>
+            {(models.data ?? []).map((m) => (
+              <SelectItem key={m.id} value={m.id}>
+                {m.display_name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor="rubric">Rubric</Label>
+        <Textarea
+          id="rubric"
+          rows={4}
+          value={value.rubric}
+          onChange={(e) => set({ rubric: e.target.value })}
+          placeholder="Pass if the answer gives the right number, whatever the wording."
+        />
+        <p className="text-muted-foreground text-xs">
+          The judge replies with pass or fail, a score from 0 to 1, and a reason.
+        </p>
+      </div>
+    </>
   );
 }

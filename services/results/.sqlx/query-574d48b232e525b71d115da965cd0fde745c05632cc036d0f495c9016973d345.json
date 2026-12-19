@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT provider_model_id, provider, model_name, display_name, price_in_micros_per_mtok,\n                  price_out_micros_per_mtok, total, passed, failed, errored, score_sum, input_tokens, output_tokens\n           FROM run_models WHERE run_id = $1\n           ORDER BY position NULLS LAST, provider_model_id",
+  "query": "SELECT provider_model_id, provider, model_name, display_name, price_in_micros_per_mtok,\n                  price_out_micros_per_mtok, total, passed, failed, errored, score_sum, input_tokens, output_tokens,\n                  judge_input_tokens, judge_output_tokens\n           FROM run_models WHERE run_id = $1\n           ORDER BY position NULLS LAST, provider_model_id",
   "describe": {
     "columns": [
       {
@@ -145,6 +145,28 @@
             "name": "output_tokens"
           }
         }
+      },
+      {
+        "ordinal": 13,
+        "name": "judge_input_tokens",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "judge_input_tokens"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "judge_output_tokens",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "judge_output_tokens"
+          }
+        }
       }
     ],
     "parameters": {
@@ -165,8 +187,10 @@
       false,
       false,
       false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "4c93694fb9a6276f0604ba904dddc807222ffe4879bd11cd2d104a11c3c830a9"
+  "hash": "574d48b232e525b71d115da965cd0fde745c05632cc036d0f495c9016973d345"
 }

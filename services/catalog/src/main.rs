@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use anyhow::Context;
 use catalog::config::Config;
+use catalog::limits::LimitMirror;
 use catalog::server;
 use catalog::service::CatalogGrpc;
 use catalog::storage::DatasetStore;
@@ -18,7 +21,12 @@ async fn main() -> anyhow::Result<()> {
     catalog::seed::run(&pool, &cfg.seed).await.context("seeding")?;
 
     let store = DatasetStore::s3(&cfg.s3).context("configuring object store")?;
-    let service = CatalogGrpc::new(pool, store, cfg.max_upload_bytes);
+    let limits = Arc::new(LimitMirror::new(cfg.redis_url.as_deref()).context("invalid CATALOG_REDIS_URL")?);
+    if !limits.configured() {
+        tracing::warn!("CATALOG_REDIS_URL is unset: limit changes reach Workers only with new runs");
+    }
+    tokio::spawn(limits.clone().run(pool.clone()));
+    let service = CatalogGrpc::new(pool, store, cfg.max_upload_bytes).with_limit_mirror(limits);
 
     let listener = tokio::net::TcpListener::bind(cfg.grpc_addr)
         .await

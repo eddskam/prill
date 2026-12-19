@@ -28,6 +28,11 @@ pub struct TestCatalog {
 
 impl TestCatalog {
     pub async fn start() -> Self {
+        Self::start_with(std::sync::Arc::default()).await
+    }
+
+    /// With rate limits mirrored by `limits`.
+    pub async fn start_with(limits: std::sync::Arc<catalog::limits::LimitMirror>) -> Self {
         let pg = Postgres::default().with_tag("16.6-alpine").start().await.expect("start postgres container");
         let port = pg.get_host_port_ipv4(5432).await.expect("postgres port");
         let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
@@ -35,7 +40,7 @@ impl TestCatalog {
         server::MIGRATOR.run(&pool).await.expect("migrate");
 
         let store = DatasetStore::in_memory();
-        let service = CatalogGrpc::new(pool.clone(), store.clone(), MAX_UPLOAD);
+        let service = CatalogGrpc::new(pool.clone(), store.clone(), MAX_UPLOAD).with_limit_mirror(limits);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();

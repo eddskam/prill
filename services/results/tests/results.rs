@@ -104,6 +104,7 @@ fn started(run: Uuid, owner: &cat::Caller, total: u32, models: &[(Uuid, &str, u6
                 })
                 .collect(),
             created_at_ms: 1,
+            judge: None,
         })),
     }
 }
@@ -140,6 +141,8 @@ fn scored(run: Uuid, model: Uuid, ordinal: u32, passed: bool, latency_ms: u32) -
             usage: Some(ev::Usage { input_tokens: 100, output_tokens: 10 }),
             latency_ms,
             provider_calls: 1,
+            // Ignored unless the run has a judge.
+            judge_usage: Some(ev::Usage { input_tokens: 200, output_tokens: 20 }),
         })),
         prompt: format!("What is 2 + 2? (#{ordinal})"),
         expected: Some("4".into()),
@@ -182,8 +185,19 @@ async fn results_are_recorded_once_and_aggregated_exactly() {
     let err = s.progress(&owner, run).await.unwrap_err();
     assert_eq!(err.code(), Code::NotFound, "the owner isn't known until RunStarted");
 
-    s.run_event(&started(run, &owner, 20, &[(m1, "mock-a", 3_000_000, 15_000_000), (m2, "mock-b", 0, 0)]))
-        .await;
+    let mut start = started(run, &owner, 20, &[(m1, "mock-a", 3_000_000, 15_000_000), (m2, "mock-b", 0, 0)]);
+    if let Some(ev::run_event::Event::Started(s)) = &mut start.event {
+        s.judge = Some(ev::RunModelInfo {
+            provider_model_id: Uuid::now_v7().to_string(),
+            provider: cat::Provider::Mock as i32,
+            model_name: "judge".into(),
+            display_name: "Judge".into(),
+            price_in_micros_per_mtok: 1_000_000,
+            price_out_micros_per_mtok: 5_000_000,
+            total_tasks: 0,
+        });
+    }
+    s.run_event(&start).await;
     for r in m1_results.iter().skip(2).chain(&m2_results) {
         s.result(r).await;
     }
@@ -224,7 +238,11 @@ async fn results_are_recorded_once_and_aggregated_exactly() {
     assert_eq!(a.errors, vec![pb::ErrorCount { kind: "timeout".into(), count: 1 }]);
     let b = &summary.models[1];
     assert_eq!((b.counts.unwrap().passed, b.cost_micros, b.latency_p95_ms), (10, 0, Some(5)));
-    assert_eq!(summary.cost_micros, 4_050);
+    // The judge read 200 and wrote 20 tokens per graded task, at $1/$5 per
+    // MTok: m1's 9 graded tasks cost 1,800 + 900, m2's 10 cost 2,000 + 1,000.
+    assert_eq!((a.judge_cost_micros, b.judge_cost_micros), (2_700, 3_000));
+    assert_eq!((summary.judge_cost_micros, summary.judge_display_name.as_str()), (5_700, "Judge"));
+    assert_eq!(summary.cost_micros, 4_050 + 5_700, "the run's total includes its judge");
 
     // Per-sample results: dataset order, paged, filterable.
     let list = |model: Option<Uuid>, outcome: pb::OutcomeFilter, cursor: String| {

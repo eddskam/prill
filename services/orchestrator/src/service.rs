@@ -78,14 +78,20 @@ impl OrchestratorGrpc {
         let scorer_type =
             cat::ScorerType::try_from(version.scorer_type).unwrap_or(cat::ScorerType::Unspecified);
         let (scorer_db, kind) = model::scorer_to_db(scorer_type).ok_or_else(incomplete)?;
-        if kind == scorer::Kind::LlmJudge {
-            return Err(OrchError::FailedPrecondition(
-                "llm_judge scoring is not available yet; use exact_match, regex or json_schema".into(),
-            ));
-        }
-        let scorer_config = scorer::Config::parse(kind, &version.scorer_config_json)
-            .map_err(|e| OrchError::FailedPrecondition(format!("the eval's scorer config can't run: {e}")))?
-            .to_json();
+        let scorer = scorer::Config::parse(kind, &version.scorer_config_json)
+            .map_err(|e| OrchError::FailedPrecondition(format!("the eval's scorer config can't run: {e}")))?;
+        // The judge is fixed now, like the models: name, limits and price.
+        let judge = match &scorer {
+            scorer::Config::LlmJudge(c) => {
+                let judge = self.runnable_model(c.judge_provider_model_id).await.map_err(|e| match e {
+                    OrchError::FailedPrecondition(m) => OrchError::FailedPrecondition(format!("judge: {m}")),
+                    other => other,
+                })?;
+                Some(serde_json::to_value(judge.into_judge()).expect("a judge serializes"))
+            }
+            _ => None,
+        };
+        let scorer_config = scorer.to_json();
 
         let mut models = Vec::with_capacity(model_ids.len());
         for model_id in &model_ids {
@@ -109,6 +115,7 @@ impl OrchestratorGrpc {
                 scorer_config: &scorer_config,
                 max_output_tokens: max_output_tokens as i32,
                 sample_count: i32::try_from(dataset.sample_count).map_err(|_| incomplete())?,
+                judge: judge.as_ref(),
             },
             &models,
         )
@@ -131,17 +138,16 @@ impl OrchestratorGrpc {
             return Err(OrchError::FailedPrecondition(format!("model {} is disabled", m.display_name)));
         }
         let provider = cat::Provider::try_from(m.provider).unwrap_or(cat::Provider::Unspecified);
-        if provider != cat::Provider::Mock {
-            return Err(OrchError::FailedPrecondition(format!(
-                "model {} can't run yet: only mock models are supported until real provider adapters land",
-                m.display_name
-            )));
-        }
+        let Some(provider) = model::provider_to_db(provider) else {
+            return Err(OrchError::FailedPrecondition(format!("model {} has no provider", m.display_name)));
+        };
         Ok(NewRunModel {
             provider_model_id: model_id,
-            provider: model::provider_to_db(provider).expect("mock has a db name"),
+            provider,
             model_name: m.model_name,
             display_name: m.display_name,
+            rpm_limit: i32::try_from(m.rpm_limit).unwrap_or(i32::MAX),
+            tpm_limit: i32::try_from(m.tpm_limit).unwrap_or(i32::MAX),
             price_in_micros_per_mtok: i64::try_from(m.price_in_micros_per_mtok).unwrap_or(i64::MAX),
             price_out_micros_per_mtok: i64::try_from(m.price_out_micros_per_mtok).unwrap_or(i64::MAX),
         })
@@ -200,6 +206,9 @@ impl OrchestratorGrpc {
             if checked.insert(t.provider_model_id) {
                 self.runnable_model(t.provider_model_id).await?;
             }
+        }
+        if let Some(judge) = repo::JudgeModel::from_row(&original) {
+            self.runnable_model(judge.provider_model_id).await?;
         }
         let row = repo::insert_rerun(&self.pool, id::new_id(), caller.user_id, &original, &errored).await?;
         tracing::info!(run_id = %row.id, retry_of = %run_id, tasks = errored.len(), "re-run created");

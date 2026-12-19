@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT judge_display_name AS display_name, judge_price_in_micros_per_mtok AS price_in_micros_per_mtok,\n                  judge_price_out_micros_per_mtok AS price_out_micros_per_mtok\n           FROM runs WHERE id = $1 AND judge_display_name IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "judge_display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "price_in_micros_per_mtok",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "judge_price_in_micros_per_mtok"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "price_out_micros_per_mtok",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "judge_price_out_micros_per_mtok"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "21f61d01475406e15f576d07a2f9aa2d8cf46c324adc99705b304e5ac5b35747"
+}

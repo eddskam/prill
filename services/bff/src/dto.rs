@@ -825,17 +825,31 @@ pub struct ModelSummary {
     pub latency_p95_ms: Option<u32>,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// This model's own calls; the judge's grading is in `judge_cost_usd`.
     pub cost_micros: u64,
     pub cost_usd: f64,
+    /// What the LLM judge cost grading this model's answers.
+    pub judge_cost_micros: u64,
+    pub judge_cost_usd: f64,
     pub errors: Vec<ErrorCount>,
+}
+
+#[derive(Serialize, TS)]
+pub struct JudgeSummary {
+    pub display_name: String,
+    pub cost_micros: u64,
+    pub cost_usd: f64,
 }
 
 #[derive(Serialize, TS)]
 pub struct RunSummary {
     pub progress: RunProgress,
     pub models: Vec<ModelSummary>,
+    /// Everything the run cost: its models and its judge.
     pub cost_micros: u64,
     pub cost_usd: f64,
+    /// Set for runs scored by an LLM judge.
+    pub judge: Option<JudgeSummary>,
 }
 
 impl From<rpb::RunSummary> for RunSummary {
@@ -859,6 +873,8 @@ impl From<rpb::RunSummary> for RunSummary {
                     output_tokens: m.output_tokens,
                     cost_micros: m.cost_micros,
                     cost_usd: usd(m.cost_micros),
+                    judge_cost_micros: m.judge_cost_micros,
+                    judge_cost_usd: usd(m.judge_cost_micros),
                     errors: m
                         .errors
                         .into_iter()
@@ -868,6 +884,11 @@ impl From<rpb::RunSummary> for RunSummary {
                 .collect(),
             cost_micros: s.cost_micros,
             cost_usd: usd(s.cost_micros),
+            judge: (!s.judge_display_name.is_empty()).then(|| JudgeSummary {
+                display_name: s.judge_display_name,
+                cost_micros: s.judge_cost_micros,
+                cost_usd: usd(s.judge_cost_micros),
+            }),
         }
     }
 }
@@ -879,6 +900,7 @@ impl RunSummary {
             models: Vec::new(),
             cost_micros: 0,
             cost_usd: 0.0,
+            judge: None,
         }
     }
 }

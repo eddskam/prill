@@ -8,14 +8,15 @@ define an eval (a prompt template plus a scorer), run it against several
 models at once across a pool of workers that respects provider rate limits
 and survives crashes, and compare runs side by side.
 
-> **Status: Days 1–9 of a 2-week build.** Done: the infrastructure, the
+> **Status: Days 1–10 of a 2-week build.** Done: the infrastructure, the
 > Catalog, the BFF REST API, runs end to end (the Orchestrator fans a run
-> out into tasks over Kafka; Workers call a mock LLM provider and score the
-> answers), the Results service (per-model aggregates, per-sample results,
-> live progress over SSE), the React web app, and failure handling: task
-> leases, retries, a dead-letter topic, cancellation, re-running errors and
-> a chaos test that kills Workers mid-run. Next: distributed rate limiting,
-> real provider adapters and LLM-as-judge (Day 10).
+> out into tasks over Kafka; Workers call the model and score the answers),
+> the Results service (per-model aggregates, per-sample results, live
+> progress over SSE), the React web app, failure handling (task leases,
+> retries, a dead-letter topic, cancellation, re-running errors and a chaos
+> test that kills Workers mid-run), and real providers: Anthropic, OpenAI
+> and Ollama behind a rate limiter shared by every Worker, fair scheduling
+> between runs, and LLM-as-judge scoring. Next: CI and coverage (Day 11).
 
 ## Architecture
 
@@ -38,10 +39,10 @@ flowchart TB
   RES -->|PUBLISH run progress| R[("Redis")]
   R -->|one subscription per BFF| BFF
   W -->|Messages API| M["mock-llm"]
-  W -.->|rate limits, Day 10| R
+  W -->|Messages / Chat Completions| P["Anthropic · OpenAI · Ollama"]
+  W <-->|shared rate limits| R
+  CAT -->|model limits| R
 ```
-
-Solid lines are built; dotted lines are planned.
 
 | Service | Role | Interface | Data |
 |---|---|---|---|
@@ -50,7 +51,7 @@ Solid lines are built; dotted lines are planned.
 | `services/catalog` | Users, provider models, versioned datasets and evals, eval snapshots | gRPC `:51051` | `catalog` database, `prill-datasets` bucket |
 | `services/orchestrator` | Creates runs, expands them into one task per sample per model, publishes tasks, records results | gRPC `:51052`, Kafka | `orchestrator` database |
 | `services/results` | Records every result, keeps per-model aggregates, publishes live progress snapshots | gRPC `:51053`, Kafka, Redis | `results` database |
-| `services/worker` | Consumes tasks, calls the model (with retries), scores the output, publishes results | Kafka | none (stateless; scale out freely) |
+| `services/worker` | Consumes tasks, waits for the model's shared rate limit, calls the model (with retries), scores the output (asking a judge model for `llm_judge`), publishes results | Kafka, Redis | none (stateless; scale out freely) |
 | `services/mock-llm` | Stand-in model provider speaking the Anthropic Messages API shape; tunable accuracy, latency and error rate | HTTP `:8090` | none |
 | `crates/proto` | gRPC and event contracts shared by all services | | |
 | `crates/evalkit` | Template rendering and scorers, shared by the Catalog (validation) and Workers (scoring) | | |
@@ -67,9 +68,13 @@ Solid lines are built; dotted lines are planned.
    saved with each page, so a crash resumes where it stopped.
 3. The **relay** publishes task rows to `eval.tasks` (the tasks table is a
    transactional outbox) and marks them `queued` once Kafka acknowledges.
-4. **Workers** call the model, score the answer and publish to
-   `eval.results`. A task's offset is committed only after its result is
-   published, so a crashed Worker's tasks are redelivered.
+   It takes runs in turns, and keeps at most 500 unfinished tasks per run
+   in Kafka, so a big run can't hold up the runs started after it.
+4. **Workers** take a request and its tokens from the model's rate-limit
+   buckets in Redis (shared by every Worker), call the model, score the
+   answer (an LLM judge is a second call) and publish to `eval.results`. A
+   task's offset is committed only after its result is published, so a
+   crashed Worker's tasks are redelivered.
 5. The Orchestrator's **results consumer** records each result once (a
    redelivered duplicate changes nothing) and completes the run when every
    task is done.
@@ -84,8 +89,10 @@ Solid lines are built; dotted lines are planned.
 Delivery is at least once end to end, and recording is idempotent, which
 together give exactly-once counts. See [ADR 5](docs/adr/0005-runs-outbox-and-kafka.md).
 [ADR 6](docs/adr/0006-results-and-live-progress.md) covers results and live progress,
-[ADR 7](docs/adr/0007-web-app.md) the web app, and
-[ADR 8](docs/adr/0008-failure-handling.md) failure handling.
+[ADR 7](docs/adr/0007-web-app.md) the web app,
+[ADR 8](docs/adr/0008-failure-handling.md) failure handling, and
+[ADR 9](docs/adr/0009-rate-limits-providers-judge.md) rate limits, providers,
+fair scheduling and the judge.
 
 ### Guarantees
 
@@ -105,6 +112,17 @@ together give exactly-once counts. See [ADR 5](docs/adr/0005-runs-outbox-and-kaf
   cancellation are kept, and both services agree on exactly which ones,
   because the cancellation is a marker in the same ordered stream as the
   results.
+- **Provider limits hold across Workers.** However many Workers run, a
+  model never gets more requests or tokens per minute than its limits allow.
+  Every Worker draws from the same buckets in Redis, and an admin's limit
+  change applies at once, to runs already going too. A provider's 429
+  pauses that model for every Worker.
+- **Runs share the Workers fairly.** A small run started behind a huge one
+  gets its first tasks to Workers within one relay batch.
+- **An eval measures the model it names.** No fallback to another model. A
+  refusal is an error of its own (`refused`), left out of the pass rate like
+  every error. A judge that fails or gives no verdict makes the task an
+  error, never a fail.
 - **Checked under fire:** `make chaos` runs 5,000 tasks on 3 Worker
   processes, kills 2 of them with `SIGKILL` halfway, and checks every
   count in both services and both databases.
@@ -131,6 +149,21 @@ Prill's containers publish uncommon host ports (Postgres 15432, Redis
 16379, Kafka 29092, Redpanda Console 18080, SeaweedFS 8333; gRPC services on
 51051–51053), so it runs alongside other projects using the defaults. If
 something else holds one of them anyway, `make dev` says what and stops.
+
+### Real models
+
+Workers call real providers only with keys in their environment (`.env`):
+
+```bash
+ANTHROPIC_API_KEY=...          # Anthropic models
+OPENAI_API_KEY=...             # OpenAI models
+OLLAMA_URL=http://127.0.0.1:11434   # a local Ollama server
+```
+
+Then, as the admin, add the model on the Models page with its name, its
+per-minute request and token limits, and its prices. Keys stay in the
+Workers' environment and are never stored in a database or sent through
+Kafka. Real calls cost money; the mock needs no key.
 
 To exercise the API without the browser, in a **second** terminal tab:
 
@@ -207,14 +240,19 @@ curl -N -b cookies.txt http://127.0.0.1:8000/api/v1/runs/<run-id>/events
 ```
 
 Counts in progress and summaries: `passed + failed` were scored;
-`errored` never got an answer to score (provider errors, timeouts). The
-pass rate is `passed / (passed + failed)`.
+`errored` never got an answer to score (provider errors, timeouts,
+refusals, or a judge that gave no verdict). The pass rate is
+`passed / (passed + failed)`. A summary's `cost_usd` is everything the run
+spent; for an `llm_judge` run, `judge.cost_usd` is the judge's share, and
+each model's `judge_cost_usd` is what grading its answers cost (not in its
+own `cost_usd`).
 
-For now runs accept only `mock` models, and evals scored by `llm_judge`
-are refused (both arrive on Day 10). Run statuses: `pending` → `expanding`
-→ `running` → `completed` (or `failed`), or `cancelling` → `cancelled`.
-An error's kind is one of `timeout`, `rate_limited`, `provider_error`,
-`invalid_request` and the like, or `dead_lettered` when every attempt was lost.
+Run statuses: `pending` → `expanding` → `running` → `completed` (or
+`failed`), or `cancelling` → `cancelled`. An error's kind is one of
+`timeout`, `rate_limited`, `provider_error`, `invalid_request`,
+`scorer_error`, `refused` (the model declined), `no_answer` (it ran out of
+`max_output_tokens` before writing any text), or `dead_lettered` when every
+attempt was lost.
 
 Dataset format, one JSON object per line:
 
@@ -244,7 +282,9 @@ make chaos  # kill Workers mid-run (stop `make dev` first; it starts its own ser
   Redpanda. Tasks are published exactly once per sample × model;
   duplicate and conflicting redelivered results count once; a crash
   mid-expansion resumes without duplicates; unrunnable runs are refused
-  and leave nothing behind.
+  and leave nothing behind; tasks carry their model's limits and the
+  judge fixed at creation; two runs share the queue in turns, each within
+  its window, and a finished task opens exactly one slot.
 - **Failure-handling tests:** with a 1.5 s lease, a task whose call hangs
   is retried as attempt 2, then 3, then dead-lettered, and the run
   finishes in both services; a cancelled run stops at its marker (results
@@ -254,15 +294,25 @@ make chaos  # kill Workers mid-run (stop `make dev` first; it starts its own ser
 - **Chaos test** (`make chaos`): real processes. 5,000 tasks, 3 Workers,
   2 killed with `SIGKILL` halfway. Passes only if the run completes with
   5,000 distinct results and both services agree on every count.
-- **Worker tests:** retries, timeouts and non-retryable errors against the
-  mock LLM; on Redpanda, every scorer, unsupported providers, a junk
-  message, and offsets committed only after results are published.
-  A property test checks the offset tracker never commits past
-  unfinished work.
+- **Worker tests:**
+  - Against the mock LLM: retries, timeouts and non-retryable errors.
+  - Against fake Anthropic and OpenAI servers: request shapes and auth,
+    thinking blocks skipped, refusals, content filters, cut-off answers,
+    529s and `retry-after-ms`.
+  - On Redpanda: every scorer including a judged task, a provider without
+    a key, a junk message, and offsets committed only after results are
+    published.
+  - A property test checks the offset tracker never commits past
+    unfinished work.
+- **Rate-limit tests** against a real Redis: concurrent callers in random
+  shapes never exceed the token-bucket bound, unused tokens come back, the
+  Catalog's live limits win over the task's copy, waiting renews the lease
+  hold, and a 429 pauses the model for another Worker. Three Worker
+  processes on one Kafka group stay within one shared limit.
 - **Results integration tests:** Postgres, Redpanda and Redis. Results
   arriving before their run's `RunStarted` are kept; redelivered results
   (even with a different outcome) count once; p50/p95, pass rate, mean
-  score and cost are exact; 200 results produce a handful of coalesced
+  score and cost are exact, the judge's cost included; 200 results produce a handful of coalesced
   snapshots whose last one is exact.
 - **Whole-system test:** all six services in one process, two Workers in
   one group. Twenty SSE viewers share a single Redis subscription, each sees
@@ -291,7 +341,7 @@ make chaos  # kill Workers mid-run (stop `make dev` first; it starts its own ser
 | 5 | Results service, aggregates, Redis pub/sub, SSE | ✅ |
 | 6–7 | React UI: datasets, eval builder, run launcher, live progress | ✅ |
 | 8–9 | Leases, retries, DLQ, idempotency, cancellation, chaos test | ✅ |
-| 10 | Distributed rate limiting, real provider adapters, LLM-as-judge | |
+| 10 | Distributed rate limiting, real provider adapters, LLM-as-judge | ✅ |
 | 11 | CI pipeline, coverage | |
 | 12 | OpenTelemetry tracing, Grafana, run comparison | |
 | 13 | Deployment, multi-arch images, Tauri desktop builds | |

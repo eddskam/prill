@@ -68,7 +68,12 @@ message GetRunSummaryRequest {
 message RunSummary {
   RunProgress progress = 1;
   repeated ModelSummary models = 2;
+  // Everything the run cost: the models, plus the judge if any.
   uint64 cost_micros = 3;
+  // Of which the LLM judge (0 if the eval has no judge).
+  uint64 judge_cost_micros = 4;
+  // The judge's display name, empty if none.
+  string judge_display_name = 5;
 }
 
 message ModelSummary {
@@ -88,6 +93,8 @@ message ModelSummary {
   // Tokens times the prices fixed when the run was created.
   uint64 cost_micros = 12;
   repeated ErrorCount errors = 13;
+  // What the LLM judge cost to grade this model's answers (not in cost_micros).
+  uint64 judge_cost_micros = 14;
 }
 
 message ErrorCount {

@@ -85,10 +85,11 @@ pub async fn run(
         dlq_topic: settings.topics.dlq.clone(),
         flags,
         batch: settings.relay_batch,
+        window: settings.run_window,
         poll_interval: settings.poll_interval,
         wakeup: relay_wakeup.clone(),
     };
-    let results = ResultsConsumer { pool: pool.clone(), consumer };
+    let results = ResultsConsumer { pool: pool.clone(), consumer, relay_wakeup: relay_wakeup.clone() };
     let leases = LeaseConsumer { pool: pool.clone(), consumer: lease_consumer, lease: settings.lease };
     let sweeper = Sweeper {
         pool: pool.clone(),

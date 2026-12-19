@@ -7,4 +7,12 @@ export type ModelSummary = { provider_model_id: string, provider?: Provider, mod
 /**
  * passed / (passed + failed): errors are excluded and counted separately.
  */
-pass_rate: number | null, mean_score: number | null, latency_p50_ms: number | null, latency_p95_ms: number | null, input_tokens: number, output_tokens: number, cost_micros: number, cost_usd: number, errors: Array<ErrorCount>, };
+pass_rate: number | null, mean_score: number | null, latency_p50_ms: number | null, latency_p95_ms: number | null, input_tokens: number, output_tokens: number, 
+/**
+ * This model's own calls; the judge's grading is in `judge_cost_usd`.
+ */
+cost_micros: number, cost_usd: number, 
+/**
+ * What the LLM judge cost grading this model's answers.
+ */
+judge_cost_micros: number, judge_cost_usd: number, errors: Array<ErrorCount>, };

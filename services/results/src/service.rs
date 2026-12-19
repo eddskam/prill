@@ -58,14 +58,30 @@ impl ResultsGrpc {
                 .push(pb::ErrorCount { kind: e.kind, count: u32::try_from(e.count).unwrap_or(u32::MAX) });
         }
 
+        let judge = repo::run_judge(&self.pool, run.id).await?;
         let summaries: Vec<pb::ModelSummary> = models
             .iter()
-            .map(|m| summarise(m, latencies.get(&m.provider_model_id), errors.remove(&m.provider_model_id)))
+            .map(|m| {
+                summarise(
+                    m,
+                    latencies.get(&m.provider_model_id),
+                    errors.remove(&m.provider_model_id),
+                    judge.as_ref(),
+                )
+            })
             .collect();
+        let judge_cost_micros: u64 = summaries.iter().map(|s| s.judge_cost_micros).sum();
         Ok(pb::RunSummary {
             progress: Some(progress::build(&run, &models, &throughput, chrono::Utc::now())),
-            cost_micros: summaries.iter().map(|s| s.cost_micros).sum(),
+            // Everything the run spent: its models' calls and its judge's.
+            cost_micros: summaries
+                .iter()
+                .map(|s| s.cost_micros)
+                .sum::<u64>()
+                .saturating_add(judge_cost_micros),
             models: summaries,
+            judge_cost_micros,
+            judge_display_name: judge.and_then(|j| j.display_name).unwrap_or_default(),
         })
     }
 
@@ -121,6 +137,7 @@ fn summarise(
     m: &ModelRow,
     latency: Option<&repo::LatencyRow>,
     errors: Option<Vec<pb::ErrorCount>>,
+    judge: Option<&repo::JudgeRow>,
 ) -> pb::ModelSummary {
     let scored = m.passed + m.failed;
     let ms = |v: Option<i32>| v.and_then(|v| u32::try_from(v).ok());
@@ -143,6 +160,15 @@ fn summarise(
             m.price_out_micros_per_mtok,
         ),
         errors: errors.unwrap_or_default(),
+        // What judging this model's answers cost; not in `cost_micros`.
+        judge_cost_micros: judge.map_or(0, |j| {
+            cost_micros(
+                m.judge_input_tokens,
+                m.judge_output_tokens,
+                j.price_in_micros_per_mtok,
+                j.price_out_micros_per_mtok,
+            )
+        }),
     }
 }
 

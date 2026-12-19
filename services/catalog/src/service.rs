@@ -1,6 +1,8 @@
 //! The `CatalogService` gRPC handlers: validate input, enforce ownership,
 //! call the repositories, convert rows to protobuf.
 
+use std::sync::Arc;
+
 use bytes::{Bytes, BytesMut};
 use prill_common::{cursor, id};
 use prill_proto::catalog::v1 as pb;
@@ -13,6 +15,7 @@ use crate::convert;
 use crate::domain::model::{Caller, Provider, Role, ScorerType};
 use crate::domain::{dataset_file, eval_spec, password, text};
 use crate::error::{CatalogError, Result, on_unique_violation};
+use crate::limits::LimitMirror;
 use crate::repo::provider_models::{NewProviderModel, ProviderModelPatch};
 use crate::repo::{datasets, evals, provider_models, users};
 use crate::storage::DatasetStore;
@@ -22,11 +25,18 @@ pub struct CatalogGrpc {
     pool: PgPool,
     store: DatasetStore,
     max_upload_bytes: usize,
+    limits: Arc<LimitMirror>,
 }
 
 impl CatalogGrpc {
     pub fn new(pool: PgPool, store: DatasetStore, max_upload_bytes: usize) -> Self {
-        Self { pool, store, max_upload_bytes }
+        Self { pool, store, max_upload_bytes, limits: Arc::default() }
+    }
+
+    /// Mirrors rate limits to Redis as admins change them.
+    pub fn with_limit_mirror(mut self, limits: Arc<LimitMirror>) -> Self {
+        self.limits = limits;
+        self
     }
 }
 
@@ -132,6 +142,7 @@ impl CatalogGrpc {
         )
         .await
         .map_err(|e| on_unique_violation(e, "this provider model already exists"))?;
+        self.limits.write(&row).await;
         convert::provider_model(&row)
     }
 
@@ -155,6 +166,7 @@ impl CatalogGrpc {
         let row = provider_models::update(&self.pool, id, patch)
             .await?
             .ok_or(CatalogError::NotFound("provider model"))?;
+        self.limits.write(&row).await;
         convert::provider_model(&row)
     }
 

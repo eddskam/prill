@@ -9,6 +9,10 @@
 //! `eval.results`, in the run's own partition, so that every consumer stops
 //! counting the run's results at the same point.
 //!
+//! Tasks are taken fairly across runs: each run has at most `window` tasks
+//! queued at a time, and a batch takes runs' oldest tasks in turn (see
+//! [`repo::claim_pending_tasks`]). Finished tasks wake the relay to refill.
+//!
 //! A batch is claimed with `FOR UPDATE SKIP LOCKED` and stays locked while
 //! it is published, so a second relay never sends the same batch. A crash
 //! after Kafka acknowledged a task but before it was marked queued means the
@@ -27,7 +31,7 @@ use uuid::Uuid;
 
 use crate::flags::CancelFlags;
 use crate::model;
-use crate::repo::{self, OutboxRow, RunEventRow};
+use crate::repo::{self, JudgeModel, OutboxRow, RunEventRow};
 
 /// `worker_id` on the results the Orchestrator writes itself.
 pub const ORCHESTRATOR_WORKER_ID: &str = "orchestrator";
@@ -41,6 +45,8 @@ pub struct Relay {
     pub dlq_topic: String,
     pub flags: Arc<CancelFlags>,
     pub batch: i64,
+    /// Most tasks one run may have queued (sent, unfinished) at once.
+    pub window: i64,
     pub poll_interval: Duration,
     pub wakeup: Arc<Notify>,
 }
@@ -68,7 +74,7 @@ impl Relay {
     /// Publishes one batch; returns how many tasks Kafka acknowledged.
     pub async fn publish_batch(&self) -> sqlx::Result<usize> {
         let mut tx = self.pool.begin().await?;
-        let rows = repo::claim_pending_tasks(&mut tx, self.batch).await?;
+        let rows = repo::claim_pending_tasks(&mut tx, self.batch, self.window).await?;
         if rows.is_empty() {
             tx.commit().await?;
             return Ok(0);
@@ -193,7 +199,7 @@ impl Relay {
                     &self.runs_topic,
                     &key,
                     prill_messaging::RUN_EVENT_TYPE,
-                    event,
+                    event.as_ref(),
                 ),
                 Outgoing::Control(control) => {
                     // Workers stop picking up the run's tasks; the marker
@@ -236,7 +242,7 @@ impl Relay {
 
 enum Outgoing {
     /// For `eval.runs`.
-    Lifecycle(ev::RunEvent),
+    Lifecycle(Box<ev::RunEvent>),
     /// For `eval.results`, in-band with the run's results.
     Control(ev::RunControl),
 }
@@ -282,6 +288,15 @@ async fn run_event(
                     })
                     .collect(),
                 created_at_ms: run.created_at.timestamp_millis(),
+                judge: JudgeModel::from_row(&run).map(|j| ev::RunModelInfo {
+                    provider_model_id: j.provider_model_id.to_string(),
+                    provider: model::provider_from_db(&j.provider) as i32,
+                    model_name: j.model_name,
+                    display_name: j.display_name,
+                    price_in_micros_per_mtok: u64::try_from(j.price_in_micros_per_mtok).unwrap_or(0),
+                    price_out_micros_per_mtok: u64::try_from(j.price_out_micros_per_mtok).unwrap_or(0),
+                    total_tasks: 0,
+                }),
             })
         }
         "finished" => {
@@ -299,11 +314,11 @@ async fn run_event(
         }
         _ => return Ok(None),
     };
-    Ok(Some(Outgoing::Lifecycle(ev::RunEvent {
+    Ok(Some(Outgoing::Lifecycle(Box::new(ev::RunEvent {
         run_id: run.id.to_string(),
         occurred_at_ms: row.created_at.timestamp_millis(),
         event: Some(event),
-    })))
+    }))))
 }
 
 pub fn to_event(row: &OutboxRow) -> ev::EvalTask {
@@ -317,14 +332,29 @@ pub fn to_event(row: &OutboxRow) -> ev::EvalTask {
             provider_model_id: row.provider_model_id.to_string(),
             provider: model::provider_from_db(&row.provider) as i32,
             model_name: row.model_name.clone(),
+            rpm_limit: limit(row.rpm_limit),
+            tpm_limit: limit(row.tpm_limit),
         }),
         prompt: row.prompt.clone(),
         expected: row.expected.clone(),
         scorer: Some(ev::ScorerSpec {
             r#type: model::scorer_from_db(&row.scorer_type) as i32,
             config_json: row.scorer_config.to_string(),
+            judge: row.judge.as_ref().and_then(|j| serde_json::from_value::<JudgeModel>(j.clone()).ok()).map(
+                |j| ev::TargetModel {
+                    provider_model_id: j.provider_model_id.to_string(),
+                    provider: model::provider_from_db(&j.provider) as i32,
+                    model_name: j.model_name,
+                    rpm_limit: limit(j.rpm_limit),
+                    tpm_limit: limit(j.tpm_limit),
+                },
+            ),
         }),
         max_output_tokens: u32::try_from(row.max_output_tokens).unwrap_or(1024),
         created_at_ms: row.created_at.timestamp_millis(),
     }
+}
+
+fn limit(n: i32) -> u32 {
+    u32::try_from(n).unwrap_or(0)
 }

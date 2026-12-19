@@ -40,7 +40,7 @@ function backend() {
     },
     finish() {
       detail = runDetail("completed");
-      sum = summary(progress("completed", [7, 2, 1], [10, 0, 0]));
+      sum = summary(progress("completed", [7, 2, 1], [10, 0, 0]), true);
     },
   };
 }
@@ -76,7 +76,10 @@ describe("run page", () => {
     expect(screen.queryByTestId("connection")).not.toBeInTheDocument();
 
     // The summary is refetched once the run ends.
-    expect(await screen.findByTestId("total-cost")).toHaveTextContent("$0.00405");
+    // The models' $0.00405 plus the judge's $0.0057.
+    expect(await screen.findByTestId("total-cost")).toHaveTextContent("$0.00975");
+    expect(screen.getByTestId("judge-cost")).toHaveTextContent("$0.0057");
+    expect(screen.getByText("Judge: Mock judge")).toBeInTheDocument();
     expect(screen.getAllByText("77.8%").length).toBeGreaterThan(0);
     expect(screen.getByText("1 timeout")).toBeInTheDocument();
   });

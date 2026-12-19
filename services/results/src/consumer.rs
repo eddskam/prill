@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::model;
 use crate::progress::Dirty;
-use crate::repo::{self, NewResult, StartedModel, StartedRun};
+use crate::repo::{self, NewResult, StartedJudge, StartedModel, StartedRun};
 
 const MAX_ERROR_CHARS: usize = 2_000;
 
@@ -194,6 +194,8 @@ fn to_result(r: &ev::EvalResult) -> Result<NewResult<'_>, &'static str> {
         input_tokens: 0,
         output_tokens: 0,
         provider_calls: 0,
+        judge_input_tokens: 0,
+        judge_output_tokens: 0,
         error_kind: None,
         error_message: None,
         finished_at: time(r.finished_at_ms),
@@ -210,6 +212,9 @@ fn to_result(r: &ev::EvalResult) -> Result<NewResult<'_>, &'static str> {
             new.input_tokens = int(usage.input_tokens);
             new.output_tokens = int(usage.output_tokens);
             new.provider_calls = int(s.provider_calls);
+            let judge = s.judge_usage.unwrap_or_default();
+            new.judge_input_tokens = int(judge.input_tokens);
+            new.judge_output_tokens = int(judge.output_tokens);
         }
         Some(ev::eval_result::Outcome::Failure(f)) => {
             let kind = ev::FailureKind::try_from(f.kind).unwrap_or(ev::FailureKind::Unspecified);
@@ -256,6 +261,11 @@ fn to_run_change(e: &ev::RunEvent) -> Result<Change<'_>, &'static str> {
                         })
                     })
                     .collect::<Result<_, &'static str>>()?,
+                judge: s.judge.as_ref().map(|j| StartedJudge {
+                    display_name: &j.display_name,
+                    price_in_micros_per_mtok: i64::try_from(j.price_in_micros_per_mtok).unwrap_or(i64::MAX),
+                    price_out_micros_per_mtok: i64::try_from(j.price_out_micros_per_mtok).unwrap_or(i64::MAX),
+                }),
             }))
         }
         Some(ev::run_event::Event::Finished(f)) => {
