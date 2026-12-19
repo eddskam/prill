@@ -175,12 +175,17 @@ jobs:
       - name: Start every service
         run: |
           nohup ./scripts/dev.sh > dev.log 2>&1 &
+          # Vite binds "localhost", which may be IPv6 only, so check it by
+          # name, as Playwright reaches it.
           for _ in $(seq 1 90); do
             curl -fsS http://127.0.0.1:8000/readyz >/dev/null 2>&1 \
-              && curl -fsS http://127.0.0.1:5173 >/dev/null 2>&1 && exit 0
+              && curl -fsS http://localhost:5173 >/dev/null 2>&1 && exit 0
             sleep 2
           done
-          echo "the stack didn't become ready" >&2; tail -100 dev.log; exit 1
+          echo "the stack didn't become ready" >&2
+          echo "bff /readyz: $(curl -sS http://127.0.0.1:8000/readyz 2>&1)" >&2
+          echo "web app: $(curl -sS -o /dev/null -w '%{http_code}' http://localhost:5173 2>&1)" >&2
+          tail -100 dev.log; exit 1
       - run: make smoke
       - working-directory: web
         run: npx playwright test
