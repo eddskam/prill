@@ -287,7 +287,8 @@ per-crate table appear in each run's summary. Rust line coverage may not
 drop below 85% (87.3% at Day 11). A test that only passes on retry is
 reported as FLAKY. The chaos test is a separate workflow, run by hand
 before merging changes to delivery, leases or the relay. Dependabot opens
-weekly update PRs. See [ADR 10](docs/adr/0010-ci-and-coverage.md).
+weekly update PRs. `master` is protected: changes land only through pull
+requests whose four CI jobs pass. See [ADR 10](docs/adr/0010-ci-and-coverage.md).
 
 - **Unit tests:** JSONL parsing, template and scorer validation, password
   hashing, JWT handling, error mapping.
