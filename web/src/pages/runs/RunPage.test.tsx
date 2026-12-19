@@ -84,6 +84,41 @@ describe("run page", () => {
     expect(screen.getByText("1 timeout")).toBeInTheDocument();
   });
 
+  it("reloads the results when the run ends during their first request", async () => {
+    // The first results request is answered with what was recorded when it
+    // started, but the run ends before the page has the answer. The
+    // refetch must not join that request and keep its partial list.
+    let done = false;
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let resultRequests = 0;
+    signedInAs(member);
+    server.use(
+      http.get(`/api/v1/runs/${RUN_ID}`, () => HttpResponse.json(runDetail(done ? "completed" : "running"))),
+      http.get(`/api/v1/runs/${RUN_ID}/summary`, () =>
+        HttpResponse.json(summary(progress(done ? "completed" : "running", [1, 0, 0], [0, 0, 0]))),
+      ),
+      http.get(`/api/v1/runs/${RUN_ID}/results`, async () => {
+        resultRequests += 1;
+        const partial = !done;
+        if (partial) await gate;
+        return HttpResponse.json({
+          items: partial
+            ? [result(0, "passed")]
+            : [result(0, "passed"), result(1, "failed"), result(2, "errored"), result(0, "passed", "m-b")],
+        });
+      }),
+    );
+    renderApp(`/runs/${RUN_ID}`);
+    await screen.findByRole("heading", { name: /arithmetic/ });
+    await waitFor(() => expect(resultRequests).toBe(1));
+
+    done = true;
+    act(() => FakeEventSource.latest().emit("end", { state: "completed" }));
+    release();
+    await waitFor(() => expect(screen.getAllByTestId("result-row")).toHaveLength(4));
+  });
+
   it("filters results through the URL and expands a row", async () => {
     const api = backend();
     api.finish();

@@ -36,8 +36,18 @@ export function useRunProgress(runId: string) {
     es.addEventListener("end", () => {
       es.close();
       setConnection("ended");
-      void qc.invalidateQueries({ queryKey: keys.run(runId) });
-      void qc.invalidateQueries({ queryKey: keys.runs, exact: false });
+      // A request that started before the run ended may come back with a
+      // partial answer (the results list mid-run). A refetch joins a query's
+      // in-flight first request rather than restarting it, so cancel those
+      // first: everything below is then fetched after the end.
+      void qc
+        .cancelQueries({ queryKey: keys.run(runId) })
+        .then(() =>
+          Promise.all([
+            qc.invalidateQueries({ queryKey: keys.run(runId) }),
+            qc.invalidateQueries({ queryKey: keys.runs, exact: false }),
+          ]),
+        );
     });
     es.onerror = () => {
       // CLOSED: the server refused the stream (e.g. 404); otherwise the
