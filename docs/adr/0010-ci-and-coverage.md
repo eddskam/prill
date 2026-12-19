@@ -17,14 +17,19 @@ Three constraints shaped the pipeline:
   through testcontainers. Too many Redpanda brokers at once exhaust the
   host's async-IO limit (`fs.aio-max-nr`) and fail to start.
 - **Branch protection isn't available** on a private repo on the free plan.
-  Until the repo is made public (Day 14), the PR rule holds by convention.
+
+The minutes ran out before the first CI run, so the repo was made public on
+Day 11 instead of Day 14. That lifted both limits: public repos get Actions
+minutes free and can protect branches. (Before it went public, the history
+was rewritten so commits carry the GitHub noreply address.)
 
 ## Decisions
 
 ### One workflow, four parallel jobs
 `.github/workflows/ci.yml` runs on every PR and every push to `master`.
-Docs-only changes skip it, and a new push to a branch cancels that branch's
-older run. The token is read-only.
+Pushes to `master` that only touch docs skip it; PRs always run it, because
+the checks are required (below). A new push to a branch cancels that
+branch's older run. The token is read-only.
 
 | Job | Checks |
 |---|---|
@@ -108,6 +113,8 @@ on a branch before merging such a change. The PR template asks for it.
   runs. Billed minutes are the sum of the four jobs, roughly 25–35 a run.
 - macOS and Windows builds aren't checked by CI. The services only ship as
   Linux containers; the desktop builds (Day 13) will need their own workflow.
-- Until the repo is public, nothing technically stops a direct push to
-  `master`. When it goes public: protect `master`, require a PR, and require
-  the four CI jobs to pass.
+- **`master` is protected.** Changes land only through a PR whose four CI
+  jobs pass on a branch that is up to date with `master`. Unresolved review
+  conversations block the merge; force-pushes and deleting `master` are
+  refused. The rules apply to admins too. No approving review is required,
+  because a single maintainer can't approve their own PR on GitHub.

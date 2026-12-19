@@ -1,12 +1,13 @@
 # Every pull request and every push to master. See ADR 10 for the reasoning.
 name: CI
 
+# Pushes to master skip docs-only changes. Pull requests always run: master
+# requires these four checks, and a check that never runs never passes.
 on:
   push:
     branches: [master]
     paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
-    paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
 
 permissions:
