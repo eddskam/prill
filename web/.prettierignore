@@ -3,3 +3,4 @@ playwright-report
 test-results
 src/api/generated
 package-lock.json
+coverage
