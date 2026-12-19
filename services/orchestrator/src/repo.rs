@@ -33,6 +33,8 @@ pub struct RunRow {
     pub updated_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
+    pub cancelled: i32,
+    pub retry_of: Option<Uuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +45,8 @@ pub struct RunModelRow {
     pub display_name: String,
     pub succeeded: i32,
     pub failed: i32,
+    /// Set on re-runs, where models can have different task counts.
+    pub total: Option<i32>,
 }
 
 pub struct NewRun<'a> {
@@ -138,7 +142,7 @@ pub async fn get_run(db: impl PgExecutor<'_>, id: Uuid, owner: Option<Uuid>) -> 
 pub async fn run_models(db: impl PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Vec<RunModelRow>> {
     sqlx::query_as!(
         RunModelRow,
-        r#"SELECT provider_model_id, provider, model_name, display_name, succeeded, failed
+        r#"SELECT provider_model_id, provider, model_name, display_name, succeeded, failed, total
            FROM run_models WHERE run_id = $1 ORDER BY position"#,
         run_id
     )
@@ -313,6 +317,9 @@ pub struct OutboxRow {
     pub scorer_type: String,
     pub scorer_config: serde_json::Value,
     pub max_output_tokens: i32,
+    /// Set when the sweeper gave up on the task: it goes to the dead-letter
+    /// topic instead of to the workers.
+    pub dead_letter_reason: Option<String>,
 }
 
 /// Locks the oldest pending tasks for publishing. `SKIP LOCKED` means a
@@ -325,11 +332,14 @@ pub async fn claim_pending_tasks(
         OutboxRow,
         r#"SELECT t.id, t.run_id, t.attempt, t.sample_id, t.sample_ordinal, t.prompt, t.expected, t.created_at,
                   t.provider_model_id, m.provider, m.model_name, r.scorer_type, r.scorer_config,
-                  r.max_output_tokens
+                  r.max_output_tokens, t.dead_letter_reason
            FROM tasks t
            JOIN runs r ON r.id = t.run_id
            JOIN run_models m ON m.run_id = t.run_id AND m.provider_model_id = t.provider_model_id
            WHERE t.status = 'pending'
+             -- A cancelled run's tasks are never sent; the cancellation
+             -- marks them cancelled.
+             AND r.status NOT IN ('cancelling', 'cancelled')
            ORDER BY t.id
            LIMIT $1
            FOR UPDATE OF t SKIP LOCKED"#,
@@ -351,6 +361,9 @@ pub async fn mark_queued(tx: &mut Transaction<'_, Postgres>, ids: &[Uuid]) -> sq
 
 // ---------- results ----------
 
+/// `error_kind` of the stand-in result for a dead-lettered task.
+pub const DEAD_LETTERED: &str = "dead_lettered";
+
 pub struct TaskOutcome<'a> {
     pub task_id: Uuid,
     pub succeeded: bool,
@@ -369,7 +382,12 @@ pub enum Recorded {
 /// Records a task's outcome and bumps the run's counters, once. A second
 /// result for the same task (Kafka redelivery) changes nothing.
 pub async fn record_outcome(pool: &PgPool, o: &TaskOutcome<'_>) -> sqlx::Result<Recorded> {
-    let status = if o.succeeded { "succeeded" } else { "failed" };
+    let status = match (o.succeeded, o.error_kind) {
+        (true, _) => "succeeded",
+        // The Orchestrator's own stand-in result for a task it gave up on.
+        (false, Some(DEAD_LETTERED)) => "dead",
+        (false, _) => "failed",
+    };
     let (ok, bad) = if o.succeeded { (1, 0) } else { (0, 1) };
     let mut tx = pool.begin().await?;
     let Some(task) = sqlx::query!(
@@ -482,16 +500,297 @@ pub struct RunModelInfoRow {
     pub display_name: String,
     pub price_in_micros_per_mtok: i64,
     pub price_out_micros_per_mtok: i64,
+    pub total: Option<i32>,
 }
 
 pub async fn run_model_info(db: impl PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Vec<RunModelInfoRow>> {
     sqlx::query_as!(
         RunModelInfoRow,
         r#"SELECT provider_model_id, provider, model_name, display_name,
-                  price_in_micros_per_mtok, price_out_micros_per_mtok
+                  price_in_micros_per_mtok, price_out_micros_per_mtok, total
            FROM run_models WHERE run_id = $1 ORDER BY position"#,
         run_id
     )
     .fetch_all(db)
     .await
+}
+
+// ---------- leases ----------
+
+/// Records a worker's claim on a task. A `started` claim takes the lease
+/// (from whoever held it: Kafka may have redelivered the task to another
+/// worker); a heartbeat only renews the holder's own lease. Claims for an
+/// earlier attempt, or for a task that already has a result, change
+/// nothing. Returns whether the lease changed.
+pub async fn record_claim(
+    pool: &PgPool,
+    task_id: Uuid,
+    attempt: i32,
+    worker_id: &str,
+    started: bool,
+    lease: std::time::Duration,
+) -> sqlx::Result<bool> {
+    let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
+    let updated = sqlx::query!(
+        r#"UPDATE tasks SET lease_owner = $3,
+                            lease_expires_at = now() + make_interval(secs => $5::float8 / 1000)
+           WHERE id = $1 AND attempt = $2 AND status = 'queued'
+             AND ($4 OR lease_owner = $3)"#,
+        task_id,
+        attempt,
+        worker_id,
+        started,
+        lease_ms as f64,
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(updated == 1)
+}
+
+#[derive(Debug, Clone)]
+pub struct SweptTask {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    /// The attempt that will be published next (unchanged if dead-lettered).
+    pub attempt: i32,
+    pub dead_lettered: bool,
+}
+
+/// Takes back tasks whose lease ran out without a result: each goes back to
+/// 'pending' for the relay, as the next attempt, or, after `max_attempts`,
+/// marked for the dead-letter topic. `SKIP LOCKED` lets several
+/// Orchestrators sweep at once without taking the same task twice.
+///
+/// A result from the earlier attempt can still arrive afterwards and is
+/// accepted as usual: the first result for a task wins, whichever attempt
+/// produced it.
+pub async fn sweep_expired_leases(
+    pool: &PgPool,
+    max_attempts: i32,
+    limit: i64,
+) -> sqlx::Result<Vec<SweptTask>> {
+    sqlx::query_as!(
+        SweptTask,
+        r#"WITH expired AS (
+             SELECT id FROM tasks
+             WHERE status = 'queued' AND lease_expires_at < now()
+             ORDER BY lease_expires_at
+             LIMIT $2
+             FOR UPDATE SKIP LOCKED
+           )
+           UPDATE tasks t SET
+             status = 'pending',
+             attempt = CASE WHEN t.attempt < $1 THEN t.attempt + 1 ELSE t.attempt END,
+             dead_letter_reason = CASE WHEN t.attempt >= $1
+               THEN format('no result after %s attempts; the last lease, held by %s, expired',
+                           t.attempt, coalesce(t.lease_owner, 'unknown'))
+               END,
+             lease_owner = NULL,
+             lease_expires_at = NULL,
+             queued_at = NULL
+           FROM expired WHERE t.id = expired.id
+           RETURNING t.id, t.run_id, t.attempt, t.dead_letter_reason IS NOT NULL AS "dead_lettered!""#,
+        max_attempts,
+        limit
+    )
+    .fetch_all(pool)
+    .await
+}
+
+// ---------- cancellation ----------
+
+#[derive(Debug)]
+pub enum CancelRequest {
+    /// The run is now 'cancelling' and its cancel event is queued.
+    Requested(RunRow),
+    /// Already cancelling or cancelled: nothing to do.
+    AlreadyCancelled(RunRow),
+    /// Completed or failed: too late to cancel.
+    Finished(RunRow),
+    NotFound,
+}
+
+/// Marks a run as cancelling and queues its `cancel` event, which the relay
+/// sends in-band on `eval.results`. The run only becomes 'cancelled' when
+/// the results consumer reaches that marker ([`apply_cancel`]).
+pub async fn request_cancel(pool: &PgPool, run_id: Uuid, owner: Option<Uuid>) -> sqlx::Result<CancelRequest> {
+    let mut tx = pool.begin().await?;
+    let Some(run) = sqlx::query_as!(
+        RunRow,
+        "SELECT * FROM runs WHERE id = $1 AND ($2::uuid IS NULL OR owner_id = $2) FOR UPDATE",
+        run_id,
+        owner
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(CancelRequest::NotFound);
+    };
+    match run.status.as_str() {
+        "cancelling" | "cancelled" => return Ok(CancelRequest::AlreadyCancelled(run)),
+        "completed" | "failed" => return Ok(CancelRequest::Finished(run)),
+        _ => {}
+    }
+    let run = sqlx::query_as!(
+        RunRow,
+        "UPDATE runs SET status = 'cancelling', updated_at = now() WHERE id = $1 RETURNING *",
+        run_id
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    queue_run_event(&mut tx, run_id, "cancel").await?;
+    tx.commit().await?;
+    Ok(CancelRequest::Requested(run))
+}
+
+/// Applies a run's cancellation marker, read from `eval.results` right
+/// after the last result that counts: tasks without a result become
+/// cancelled, and the run is finished. Returns the number cancelled, or
+/// `None` if the marker was already applied (a replay).
+pub async fn apply_cancel(pool: &PgPool, run_id: Uuid) -> sqlx::Result<Option<i32>> {
+    let mut tx = pool.begin().await?;
+    let Some(run) = sqlx::query!(
+        "SELECT total_tasks, succeeded, failed FROM runs WHERE id = $1 AND status = 'cancelling' FOR UPDATE",
+        run_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+    sqlx::query!(
+        r#"UPDATE tasks SET status = 'cancelled', finished_at = now(), lease_owner = NULL, lease_expires_at = NULL
+           WHERE run_id = $1 AND status IN ('pending', 'queued')"#,
+        run_id
+    )
+    .execute(&mut *tx)
+    .await?;
+    // Tasks a cancelled expansion never created count as cancelled too, so
+    // succeeded + failed + cancelled = total_tasks always holds.
+    let cancelled = (run.total_tasks - run.succeeded - run.failed).max(0);
+    sqlx::query!(
+        r#"UPDATE runs SET status = 'cancelled', cancelled = $2, finished_at = now(), updated_at = now()
+           WHERE id = $1"#,
+        run_id,
+        cancelled
+    )
+    .execute(&mut *tx)
+    .await?;
+    queue_run_event(&mut tx, run_id, "finished").await?;
+    tx.commit().await?;
+    Ok(Some(cancelled))
+}
+
+// ---------- re-runs ----------
+
+#[derive(Debug, Clone)]
+pub struct ErroredTask {
+    pub provider_model_id: Uuid,
+    pub sample_id: Uuid,
+    pub sample_ordinal: i32,
+    pub prompt: String,
+    pub expected: Option<String>,
+}
+
+/// Tasks that got no answer: failed (provider errors, timeouts, scorer
+/// errors) or dead-lettered. In dataset order.
+pub async fn errored_tasks(db: impl PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Vec<ErroredTask>> {
+    sqlx::query_as!(
+        ErroredTask,
+        r#"SELECT provider_model_id, sample_id, sample_ordinal, prompt, expected FROM tasks
+           WHERE run_id = $1 AND status IN ('failed', 'dead')
+           ORDER BY sample_ordinal, provider_model_id"#,
+        run_id
+    )
+    .fetch_all(db)
+    .await
+}
+
+/// Creates a re-run of `original`'s errored tasks: a new run with the same
+/// pinned template, scorer, token limit and prices, and one task per
+/// errored (sample, model). Its tasks are written at once (as 'pending',
+/// for the relay), so there is nothing to expand.
+pub async fn insert_rerun(
+    pool: &PgPool,
+    new_id: Uuid,
+    owner_id: Uuid,
+    original: &RunRow,
+    tasks: &[ErroredTask],
+) -> sqlx::Result<RunRow> {
+    let mut models: Vec<Uuid> = Vec::new();
+    for t in tasks {
+        if !models.contains(&t.provider_model_id) {
+            models.push(t.provider_model_id);
+        }
+    }
+    let mut samples: Vec<Uuid> = tasks.iter().map(|t| t.sample_id).collect();
+    samples.sort_unstable();
+    samples.dedup();
+    let total = i32::try_from(tasks.len()).unwrap_or(i32::MAX);
+    let sample_count = i32::try_from(samples.len()).unwrap_or(i32::MAX);
+    let model_count = i32::try_from(models.len()).unwrap_or(i32::MAX);
+
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query_as!(
+        RunRow,
+        r#"INSERT INTO runs (id, owner_id, owner_role, eval_id, eval_name, eval_version, eval_version_id,
+                             dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,
+                             max_output_tokens, status, sample_count, model_count, total_tasks,
+                             expanded_samples, started_at, retry_of)
+           SELECT $1, $2, owner_role, eval_id, eval_name, eval_version, eval_version_id,
+                  dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,
+                  max_output_tokens, 'running', $4, $5, $6, $4, now(), id
+           FROM runs WHERE id = $3
+           RETURNING *"#,
+        new_id,
+        owner_id,
+        original.id,
+        sample_count,
+        model_count,
+        total,
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    for (position, model) in models.iter().enumerate() {
+        let n = tasks.iter().filter(|t| t.provider_model_id == *model).count();
+        sqlx::query!(
+            r#"INSERT INTO run_models (run_id, provider_model_id, position, provider, model_name, display_name,
+                                      price_in_micros_per_mtok, price_out_micros_per_mtok, total)
+               SELECT $1, provider_model_id, $3, provider, model_name, display_name,
+                      price_in_micros_per_mtok, price_out_micros_per_mtok, $4
+               FROM run_models WHERE run_id = $2 AND provider_model_id = $5"#,
+            new_id,
+            original.id,
+            position as i16,
+            i32::try_from(n).unwrap_or(i32::MAX),
+            model,
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    let ids: Vec<Uuid> = tasks.iter().map(|_| prill_common::id::new_id()).collect();
+    let model_ids: Vec<Uuid> = tasks.iter().map(|t| t.provider_model_id).collect();
+    let sample_ids: Vec<Uuid> = tasks.iter().map(|t| t.sample_id).collect();
+    let ordinals: Vec<i32> = tasks.iter().map(|t| t.sample_ordinal).collect();
+    let prompts: Vec<String> = tasks.iter().map(|t| t.prompt.clone()).collect();
+    let expected: Vec<Option<String>> = tasks.iter().map(|t| t.expected.clone()).collect();
+    sqlx::query!(
+        r#"INSERT INTO tasks (id, run_id, provider_model_id, sample_id, sample_ordinal, prompt, expected)
+           SELECT u.id, $2, u.model, u.sample, u.ordinal, u.prompt, u.expected
+           FROM UNNEST($1::uuid[], $3::uuid[], $4::uuid[], $5::int4[], $6::text[], $7::text[])
+                AS u(id, model, sample, ordinal, prompt, expected)"#,
+        &ids,
+        new_id,
+        &model_ids,
+        &sample_ids,
+        &ordinals,
+        &prompts,
+        &expected as &[Option<String>],
+    )
+    .execute(&mut *tx)
+    .await?;
+    queue_run_event(&mut tx, new_id, "started").await?;
+    tx.commit().await?;
+    Ok(row)
 }

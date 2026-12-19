@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT provider_model_id, provider, model_name, display_name, succeeded, failed\n           FROM run_models WHERE run_id = $1 ORDER BY position",
+  "query": "SELECT provider_model_id, provider, model_name, display_name, succeeded, failed, total\n           FROM run_models WHERE run_id = $1 ORDER BY position",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,17 @@
             "name": "failed"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "total",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "total"
+          }
+        }
       }
     ],
     "parameters": {
@@ -81,8 +92,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "af619d99b91a86fc2fec648c3c1c64bea3fdce56852d11ef2bf1d32861679d94"
+  "hash": "027406f368f54b651daf63d4a5e2e5b55b47a05118b60c3100d1797523c32d32"
 }

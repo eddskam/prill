@@ -50,6 +50,7 @@ pub fn state(s: &str) -> pb::RunState {
     match s {
         "completed" => pb::RunState::Completed,
         "failed" => pb::RunState::Failed,
+        "cancelled" => pb::RunState::Cancelled,
         _ => pb::RunState::Running,
     }
 }
@@ -70,8 +71,12 @@ pub fn build(run: &RunRow, models: &[ModelRow], t: &Throughput, now: DateTime<Ut
     // service can hear that a run completed before it has read all of the
     // run's results (it may be catching up after a restart). The run shows
     // as completed only once every result is in; a failed run ends at once.
+    //
+    // Likewise a cancellation announced on `eval.runs` only shows once the
+    // marker on `eval.results` has been read: results before it still count.
     let state = match state(&run.state) {
         pb::RunState::Completed if done < total => pb::RunState::Running,
+        pb::RunState::Cancelled if !run.closed => pb::RunState::Running,
         s => s,
     };
 
@@ -203,6 +208,7 @@ mod tests {
             owner_id: None,
             total_tasks: total,
             state: state.into(),
+            closed: state == "cancelled",
             failure_reason: None,
             updated_at: Utc::now(),
         }
@@ -262,6 +268,21 @@ mod tests {
         // A failed run ends at once, whatever is still outstanding.
         let failed = build(&run(200, "failed"), &[model(200, 9, 3, 0)], &t, now);
         assert_eq!(failed.state, pb::RunState::Failed as i32);
+    }
+
+    #[test]
+    fn cancelled_only_once_the_marker_is_read() {
+        let now = Utc::now();
+        let t = Throughput { recent: 3, first: Some(now) };
+        // RunFinished(cancelled) came in on eval.runs; the marker on
+        // eval.results hasn't been reached yet.
+        let announced = RunRow { closed: false, ..run(10, "cancelled") };
+        let p = build(&announced, &[model(10, 3, 0, 0)], &t, now);
+        assert_eq!(p.state, pb::RunState::Running as i32);
+        let closed = build(&run(10, "cancelled"), &[model(10, 3, 0, 0)], &t, now);
+        assert_eq!(closed.state, pb::RunState::Cancelled as i32);
+        assert_eq!(closed.eta_ms, None);
+        assert_eq!(closed.counts.unwrap().done, 3, "7 of 10 never ran");
     }
 
     #[test]

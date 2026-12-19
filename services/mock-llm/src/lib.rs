@@ -9,6 +9,10 @@
 //! The Mock adapter in the Worker sends the sample's expected answer in the
 //! `x-mock-expected-b64` header; the mock answers it correctly for roughly
 //! `accuracy` of prompts and wrongly otherwise. Real adapters never send it.
+//!
+//! A prompt containing `hang_marker` (when set) is never answered: the
+//! request just waits, as a stuck provider would. Tests and the chaos script
+//! use it to exercise workers' leases.
 
 use std::time::Duration;
 
@@ -32,7 +36,14 @@ pub struct Behaviour {
     pub max_latency: Duration,
     /// Fraction of requests that fail with 429, 500 or 529 (random per request).
     pub error_rate: f64,
+    /// Prompts containing this are never answered.
+    pub hang_marker: Option<String>,
 }
+
+/// The default `hang_marker` of the binary (`MOCK_HANG_MARKER`).
+pub const DEFAULT_HANG_MARKER: &str = "[mock:hang]";
+/// How long a hung request waits: longer than any client will.
+const HANG: Duration = Duration::from_secs(24 * 60 * 60);
 
 impl Default for Behaviour {
     fn default() -> Self {
@@ -41,6 +52,7 @@ impl Default for Behaviour {
             min_latency: Duration::from_millis(50),
             max_latency: Duration::from_millis(400),
             error_rate: 0.0,
+            hang_marker: None,
         }
     }
 }
@@ -105,6 +117,11 @@ async fn messages(State(b): State<Behaviour>, headers: HeaderMap, body: axum::bo
             blocks.iter().filter_map(|b| b.text.as_deref()).collect::<Vec<_>>().join("\n")
         }
     };
+
+    if b.hang_marker.as_deref().is_some_and(|m| !m.is_empty() && prompt.contains(m)) {
+        tracing::debug!("hanging on purpose");
+        tokio::time::sleep(HANG).await;
+    }
 
     if b.error_rate > 0.0 && fastrand::f64() < b.error_rate {
         return match fastrand::u8(0..3) {
@@ -266,6 +283,16 @@ mod tests {
         assert_eq!(r["error"]["type"], "invalid_request_error");
         let (status, _) = call(fast(), json!({"nope": true}), None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn prompts_with_the_hang_marker_are_never_answered() {
+        let b = Behaviour { hang_marker: Some("[hang]".into()), ..fast() };
+        let (status, _) = call(b.clone(), body("m", "plain"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let hung =
+            tokio::time::timeout(Duration::from_millis(300), call(b, body("m", "x [hang] y"), None)).await;
+        assert!(hung.is_err(), "a marked prompt gets no answer");
     }
 
     #[tokio::test]

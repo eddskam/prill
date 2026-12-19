@@ -21,6 +21,9 @@ struct Config {
     /// Fraction of requests answered with 429/500/529 (0.0..=1.0).
     #[arg(long, env = "MOCK_ERROR_RATE", default_value_t = 0.0)]
     error_rate: f64,
+    /// Prompts containing this text are never answered. Empty to disable.
+    #[arg(long, env = "MOCK_HANG_MARKER", default_value = mock_llm::DEFAULT_HANG_MARKER)]
+    hang_marker: String,
 }
 
 #[tokio::main]
@@ -32,6 +35,7 @@ async fn main() -> anyhow::Result<()> {
         min_latency: Duration::from_millis(cfg.min_latency_ms),
         max_latency: Duration::from_millis(cfg.max_latency_ms),
         error_rate: cfg.error_rate.clamp(0.0, 1.0),
+        hang_marker: (!cfg.hang_marker.is_empty()).then_some(cfg.hang_marker),
     };
     let listener =
         tokio::net::TcpListener::bind(cfg.addr).await.with_context(|| format!("binding {}", cfg.addr))?;

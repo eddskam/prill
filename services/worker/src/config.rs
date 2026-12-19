@@ -28,6 +28,19 @@ pub struct Config {
     /// Calls per task before giving up on a retryable error (429, 5xx, timeouts).
     #[arg(long, env = "PROVIDER_MAX_ATTEMPTS", default_value_t = 3)]
     pub provider_max_attempts: u32,
+
+    /// Redis, for cancel flags and delivery counts. Empty to run without.
+    #[arg(long, env = "WORKER_REDIS_URL", default_value = "redis://127.0.0.1:16379")]
+    pub redis_url: String,
+
+    /// How often a running task's lease is renewed. Keep it well under the
+    /// Orchestrator's lease (ORCH_LEASE_SECS, 60 by default).
+    #[arg(long, env = "WORKER_HEARTBEAT_SECS", default_value_t = 20)]
+    pub heartbeat_secs: u64,
+
+    /// Deliveries of one attempt before the worker refuses it.
+    #[arg(long, env = "WORKER_MAX_DELIVERIES", default_value_t = 3)]
+    pub max_deliveries: u32,
 }
 
 /// Runtime knobs, separate from `Config` so tests can build them directly.
@@ -45,6 +58,13 @@ pub struct Settings {
     /// How long shutdown waits for running tasks before abandoning them
     /// (abandoned tasks are redelivered, since their offsets weren't stored).
     pub drain_timeout: Duration,
+    pub redis_url: Option<String>,
+    pub heartbeat_interval: Duration,
+    /// How long a worker keeps renewing a task's lease. Past this the task
+    /// can't be running normally (every provider call has timed out by
+    /// then), so the worker lets the lease lapse and the Orchestrator retries.
+    pub max_hold: Duration,
+    pub max_deliveries: u32,
 }
 
 impl Settings {
@@ -60,8 +80,17 @@ impl Settings {
             provider_timeout: Duration::from_secs(60),
             provider_max_attempts: 3,
             drain_timeout: Duration::from_secs(30),
+            redis_url: None,
+            heartbeat_interval: Duration::from_secs(20),
+            max_hold: max_hold(Duration::from_secs(60), 3),
+            max_deliveries: 3,
         }
     }
+}
+
+/// Every attempt timing out, plus backoff and scoring to spare.
+pub fn max_hold(provider_timeout: Duration, attempts: u32) -> Duration {
+    provider_timeout * attempts + Duration::from_secs(30)
 }
 
 impl From<&Config> for Settings {
@@ -73,6 +102,10 @@ impl From<&Config> for Settings {
         s.concurrency = c.concurrency.max(1);
         s.provider_timeout = Duration::from_secs(c.provider_timeout_secs.max(1));
         s.provider_max_attempts = c.provider_max_attempts.max(1);
+        s.redis_url = (!c.redis_url.is_empty()).then(|| c.redis_url.clone());
+        s.heartbeat_interval = Duration::from_secs(c.heartbeat_secs.max(1));
+        s.max_hold = max_hold(s.provider_timeout, s.provider_max_attempts);
+        s.max_deliveries = c.max_deliveries.max(1);
         s
     }
 }

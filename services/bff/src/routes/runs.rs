@@ -34,6 +34,42 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(run.try_into()?)))
 }
 
+/// Stops a run. Returns at once with status `cancelling`; the run becomes
+/// `cancelled` a moment later. Cancelling twice is fine; a finished run
+/// can't be cancelled (409).
+pub async fn cancel(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(run_id): Path<String>,
+) -> ApiResult<Json<Run>> {
+    run_uuid(&run_id)?;
+    let run = state
+        .orchestrator
+        .clone()
+        .cancel_run(opb::CancelRunRequest { caller: user.caller(), run_id })
+        .await?
+        .into_inner();
+    Ok(Json(run.try_into()?))
+}
+
+/// Starts a new run of a finished run's errored tasks (errors, timeouts,
+/// dead-lettered), with the same prompts, scorer and prices. 409 if the
+/// run hasn't finished or has nothing to re-run.
+pub async fn rerun_errors(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(run_id): Path<String>,
+) -> ApiResult<(StatusCode, Json<Run>)> {
+    run_uuid(&run_id)?;
+    let run = state
+        .orchestrator
+        .clone()
+        .rerun_errors(opb::RerunErrorsRequest { caller: user.caller(), run_id })
+        .await?
+        .into_inner();
+    Ok((StatusCode::CREATED, Json(run.try_into()?)))
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RunsQuery {

@@ -16,6 +16,7 @@ export const runDetail = (status: RunDetail["status"] = "running"): RunDetail =>
   total_tasks: 20,
   succeeded: 0,
   failed: 0,
+  cancelled: 0,
   created_at: "2026-12-18T10:00:00Z",
   started_at: "2026-12-18T10:00:01Z",
   finished_at: status === "completed" ? "2026-12-18T10:00:09Z" : null,

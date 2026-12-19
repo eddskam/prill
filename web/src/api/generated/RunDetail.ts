@@ -2,4 +2,12 @@
 import type { RunModel } from "./RunModel";
 import type { RunStatus } from "./RunStatus";
 
-export type RunDetail = { models: Array<RunModel>, id: string, owner_id: string, eval_id: string, eval_name: string, eval_version: number, dataset_version_id: string, dataset_name: string, status: RunStatus, sample_count: number, model_count: number, total_tasks: number, succeeded: number, failed: number, failure_reason?: string, created_at: string, started_at: string | null, finished_at: string | null, };
+export type RunDetail = { models: Array<RunModel>, id: string, owner_id: string, eval_id: string, eval_name: string, eval_version: number, dataset_version_id: string, dataset_name: string, status: RunStatus, sample_count: number, model_count: number, total_tasks: number, succeeded: number, failed: number, 
+/**
+ * Tasks that never ran because the run was cancelled.
+ */
+cancelled: number, failure_reason?: string, 
+/**
+ * The run this one re-ran the errors of.
+ */
+retry_of?: string, created_at: string, started_at: string | null, finished_at: string | null, };

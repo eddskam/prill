@@ -28,6 +28,7 @@ export function LiveProgress({ progress, connection }: { progress: RunProgress; 
   const c = progress.counts;
   const scored = c.passed + c.failed;
   const running = progress.state === "running";
+  const notRun = progress.state === "cancelled" ? c.total - c.done : 0;
   const conn = running ? CONNECTION[connection] : null;
   return (
     <Card>
@@ -44,7 +45,9 @@ export function LiveProgress({ progress, connection }: { progress: RunProgress; 
           <Stat
             label="Done"
             value={`${formatInt(c.done)} / ${formatInt(c.total)}`}
-            sub={formatPercent(c.total ? c.done / c.total : 0, 0)}
+            sub={
+              notRun > 0 ? `${formatInt(notRun)} cancelled` : formatPercent(c.total ? c.done / c.total : 0, 0)
+            }
           />
           <Stat
             label="Pass rate"

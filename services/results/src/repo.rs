@@ -20,6 +20,8 @@ pub struct StartedRun<'a> {
 }
 
 pub struct StartedModel<'a> {
+    /// This model's share of the run's tasks.
+    pub total: i32,
     pub provider_model_id: Uuid,
     pub provider: &'a str,
     pub model_name: &'a str,
@@ -50,7 +52,6 @@ pub async fn apply_run_started(pool: &PgPool, r: &StartedRun<'_>) -> sqlx::Resul
     )
     .execute(&mut *tx)
     .await?;
-    let per_model = if r.models.is_empty() { 0 } else { r.total_tasks / r.models.len() as i32 };
     for (position, m) in r.models.iter().enumerate() {
         sqlx::query!(
             r#"INSERT INTO run_models (run_id, provider_model_id, position, provider, model_name, display_name,
@@ -70,12 +71,28 @@ pub async fn apply_run_started(pool: &PgPool, r: &StartedRun<'_>) -> sqlx::Resul
             m.display_name,
             m.price_in_micros_per_mtok,
             m.price_out_micros_per_mtok,
-            per_model,
+            m.total,
         )
         .execute(&mut *tx)
         .await?;
     }
     tx.commit().await
+}
+
+/// Applies a run's cancellation marker: the run is closed, and results that
+/// arrive after this are ignored. Idempotent.
+pub async fn apply_run_cancelled(pool: &PgPool, run_id: Uuid, at: DateTime<Utc>) -> sqlx::Result<()> {
+    sqlx::query!(
+        r#"INSERT INTO runs (id, state, closed, finished_at) VALUES ($1, 'cancelled', true, $2)
+           ON CONFLICT (id) DO UPDATE SET
+             state = 'cancelled', closed = true,
+             finished_at = coalesce(runs.finished_at, EXCLUDED.finished_at), updated_at = now()"#,
+        run_id,
+        at
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn apply_run_finished(
@@ -129,13 +146,19 @@ pub struct NewResult<'a> {
 
 /// Records a task's result and bumps its model's counters, once. Returns
 /// `false` for a task that already has a result (a redelivery, or a later
-/// attempt): nothing changes.
+/// attempt), or whose run was closed by a cancellation: nothing changes.
 pub async fn record_result(pool: &PgPool, r: &NewResult<'_>) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
     // The run and model may not be known yet (RunStarted still on its way).
     sqlx::query!("INSERT INTO runs (id) VALUES ($1) ON CONFLICT DO NOTHING", r.run_id)
         .execute(&mut *tx)
         .await?;
+    let closed = sqlx::query_scalar!("SELECT closed FROM runs WHERE id = $1 FOR SHARE", r.run_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if closed {
+        return Ok(false);
+    }
     sqlx::query!(
         "INSERT INTO run_models (run_id, provider_model_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         r.run_id,
@@ -212,6 +235,8 @@ pub struct RunRow {
     pub owner_id: Option<Uuid>,
     pub total_tasks: i32,
     pub state: String,
+    /// The cancellation marker has been applied.
+    pub closed: bool,
     pub failure_reason: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
@@ -221,7 +246,7 @@ pub struct RunRow {
 pub async fn get_run(db: impl PgExecutor<'_>, id: Uuid, owner: Option<Uuid>) -> sqlx::Result<Option<RunRow>> {
     sqlx::query_as!(
         RunRow,
-        r#"SELECT id, owner_id, total_tasks, state, failure_reason, updated_at FROM runs
+        r#"SELECT id, owner_id, total_tasks, state, closed, failure_reason, updated_at FROM runs
            WHERE id = $1 AND ($2::uuid IS NULL OR owner_id = $2)"#,
         id,
         owner

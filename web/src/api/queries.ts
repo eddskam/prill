@@ -260,7 +260,7 @@ export function usePromptPreview(versionId: string | undefined, template: string
 
 // ---------- runs ----------
 
-const ACTIVE: Run["status"][] = ["pending", "expanding", "running"];
+const ACTIVE: Run["status"][] = ["pending", "expanding", "running", "cancelling"];
 export const isActive = (status: Run["status"]) => ACTIVE.includes(status);
 
 /**
@@ -287,6 +287,30 @@ export function useCreateRun() {
   return useMutation({
     mutationFn: (body: CreateRun) => http.post<Run>("/runs", body),
     onSuccess: () => qc.invalidateQueries({ queryKey: keys.runs }),
+  });
+}
+
+/**
+ * Cancels a run. The server answers at once with `cancelling`; the live
+ * stream then ends with `cancelled` once results stop counting.
+ */
+export function useCancelRun(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => http.post<Run>(`/runs/${id}/cancel`),
+    onSuccess: (run) => {
+      qc.setQueryData<RunDetail>(keys.run(id), (old) => (old ? { ...old, ...run } : old));
+      void qc.invalidateQueries({ queryKey: keys.runs, exact: false });
+    },
+  });
+}
+
+/** Starts a new run of a finished run's errored tasks; resolves to it. */
+export function useRerunErrors(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => http.post<Run>(`/runs/${id}/rerun-errors`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.runs, exact: false }),
   });
 }
 

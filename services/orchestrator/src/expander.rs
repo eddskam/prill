@@ -139,7 +139,7 @@ impl Expander {
             )
             .await?;
             if !saved {
-                tracing::info!(run_id = %run.id, "run is being expanded elsewhere; leaving it");
+                tracing::info!(run_id = %run.id, "run is no longer ours to expand (cancelled, or expanded elsewhere); leaving it");
                 pause(shutdown, self.poll_interval).await;
                 return Ok(());
             }

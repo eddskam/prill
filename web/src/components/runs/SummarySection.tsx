@@ -21,7 +21,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatInt, formatMs, formatPercent, formatUsd, niceTicks } from "@/lib/format";
+import { errorKindLabel, formatInt, formatMs, formatPercent, formatUsd, niceTicks } from "@/lib/format";
 
 const axis = { fontSize: 12, fill: "var(--muted-foreground)" };
 
@@ -183,7 +183,7 @@ export function SummarySection({ summary }: { summary: RunSummary }) {
                     <div className="font-medium">{m.display_name}</div>
                     {m.errors.length > 0 && (
                       <div className="text-muted-foreground text-xs">
-                        {m.errors.map((e) => `${e.count} ${e.kind.replaceAll("_", " ")}`).join(", ")}
+                        {m.errors.map((e) => `${e.count} ${errorKindLabel(e.kind)}`).join(", ")}
                       </div>
                     )}
                   </TableCell>

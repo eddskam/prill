@@ -41,6 +41,8 @@ message ScorerSpec {
 }
 
 // Topic `eval.results`, keyed by run_id so one run's results stay in order.
+// The topic also carries `RunControl` messages (told apart by `ce-type`), so
+// that a control decision lands at one exact point in the run's results.
 message EvalResult {
   string task_id = 1;
   string run_id = 2;
@@ -95,6 +97,10 @@ enum FailureKind {
   FAILURE_KIND_INVALID_REQUEST = 4;
   // The scorer couldn't run (for example a config it doesn't support).
   FAILURE_KIND_SCORER_ERROR = 5;
+  // No result arrived after the maximum number of attempts, so the
+  // Orchestrator gave up on the task and sent it to `eval.dlq`. Results with
+  // this kind are written by the Orchestrator, not a worker.
+  FAILURE_KIND_DEAD_LETTERED = 6;
 }
 
 message TaskFailure {
@@ -141,12 +147,16 @@ message RunModelInfo {
   // Micro-USD per million tokens, as configured when the run was created.
   uint64 price_in_micros_per_mtok = 5;
   uint64 price_out_micros_per_mtok = 6;
+  // This model's share of the run's tasks. 0 in events written before it
+  // existed: then every model has total_tasks / models.
+  uint32 total_tasks = 7;
 }
 
 enum RunOutcome {
   RUN_OUTCOME_UNSPECIFIED = 0;
   RUN_OUTCOME_COMPLETED = 1;
   RUN_OUTCOME_FAILED = 2;
+  RUN_OUTCOME_CANCELLED = 3;
 }
 
 // Published once, when the run reaches a final state.
@@ -154,4 +164,39 @@ message RunFinished {
   RunOutcome outcome = 1;
   string failure_reason = 2;
   uint32 total_tasks = 3;
+}
+
+// Topic `eval.results` (with the run's results, keyed by run_id): an
+// Orchestrator decision about a whole run. Because it shares the run's
+// partition, every consumer sees it after exactly the same results, so the
+// Orchestrator and the Results service agree on what counted.
+message RunControl {
+  string run_id = 1;
+  int64 occurred_at_ms = 2;
+  oneof control {
+    // The run was cancelled: results after this point are ignored, and
+    // tasks without a result count as cancelled.
+    RunCancelled cancelled = 3;
+  }
+}
+
+message RunCancelled {}
+
+// Topic `eval.leases`, keyed by task_id: a worker telling the Orchestrator
+// it holds a task. A STARTED claim takes the lease; HEARTBEATs renew it
+// while the task runs. A task whose lease runs out without a result is
+// published again as the next attempt.
+message TaskClaim {
+  string task_id = 1;
+  string run_id = 2;
+  uint32 attempt = 3;
+  string worker_id = 4;
+  ClaimKind kind = 5;
+  int64 at_ms = 6;
+}
+
+enum ClaimKind {
+  CLAIM_KIND_UNSPECIFIED = 0;
+  CLAIM_KIND_STARTED = 1;
+  CLAIM_KIND_HEARTBEAT = 2;
 }

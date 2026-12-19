@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, owner_id, total_tasks, state, failure_reason, updated_at FROM runs\n           WHERE id = $1 AND ($2::uuid IS NULL OR owner_id = $2)",
+  "query": "SELECT id, owner_id, total_tasks, state, closed, failure_reason, updated_at FROM runs\n           WHERE id = $1 AND ($2::uuid IS NULL OR owner_id = $2)",
   "describe": {
     "columns": [
       {
@@ -49,6 +49,17 @@
       },
       {
         "ordinal": 4,
+        "name": "closed",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "closed"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "failure_reason",
         "type_info": "Text",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -81,9 +92,10 @@
       true,
       false,
       false,
+      false,
       true,
       false
     ]
   },
-  "hash": "706430e39831614cc6b2de62545c0f478493d32aacf9a784dee24eaee7f9ca59"
+  "hash": "599fd0f888dae2a74cea34a2699d6691207003ab33698fc2f864d481fc42d077"
 }

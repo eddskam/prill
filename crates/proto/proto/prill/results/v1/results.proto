@@ -22,6 +22,8 @@ enum RunState {
   RUN_STATE_RUNNING = 1;
   RUN_STATE_COMPLETED = 2;
   RUN_STATE_FAILED = 3;
+  // Stopped early: total - done tasks never ran.
+  RUN_STATE_CANCELLED = 4;
 }
 
 // passed + failed = tasks that were scored; errored = tasks that never got

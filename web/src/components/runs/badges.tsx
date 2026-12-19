@@ -1,4 +1,4 @@
-import { CheckCircle2, CircleAlert, CircleX, Clock, Loader2 } from "lucide-react";
+import { Ban, CheckCircle2, CircleAlert, CircleX, Clock, Loader2 } from "lucide-react";
 
 import type { Outcome, ProgressState, RunStatus } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
@@ -8,13 +8,15 @@ const STATUS: Record<RunStatus | ProgressState, { label: string; className: stri
   pending: { label: "Pending", className: "text-muted-foreground", icon: Clock },
   expanding: { label: "Starting", className: "text-primary", icon: Loader2 },
   running: { label: "Running", className: "text-primary", icon: Loader2 },
+  cancelling: { label: "Cancelling", className: "text-muted-foreground", icon: Loader2 },
   completed: { label: "Completed", className: "text-success", icon: CheckCircle2 },
   failed: { label: "Failed", className: "text-destructive", icon: CircleX },
+  cancelled: { label: "Cancelled", className: "text-muted-foreground", icon: Ban },
 };
 
 export function StatusBadge({ status }: { status: RunStatus | ProgressState }) {
   const s = STATUS[status];
-  const spinning = status === "running" || status === "expanding";
+  const spinning = status === "running" || status === "expanding" || status === "cancelling";
   return (
     <Badge variant="outline" className={cn("gap-1", s.className)}>
       <s.icon className={cn("size-3", spinning && "animate-spin")} aria-hidden />

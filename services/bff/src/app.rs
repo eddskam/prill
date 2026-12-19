@@ -112,6 +112,8 @@ pub fn router(state: AppState, request_timeout: Duration, web_dir: Option<&Path>
         .route("/evals/{id}/snapshot", get(evals::snapshot))
         .route("/runs", get(runs::list).post(runs::create))
         .route("/runs/{id}", get(runs::get))
+        .route("/runs/{id}/cancel", post(runs::cancel))
+        .route("/runs/{id}/rerun-errors", post(runs::rerun_errors))
         .route("/runs/{id}/summary", get(runs::summary))
         .route("/runs/{id}/results", get(runs::results))
         .route("/runs/{id}/events", get(runs::events))

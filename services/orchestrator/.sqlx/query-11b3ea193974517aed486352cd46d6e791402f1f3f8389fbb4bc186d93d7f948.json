@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT provider_model_id, provider, model_name, display_name,\n                  price_in_micros_per_mtok, price_out_micros_per_mtok\n           FROM run_models WHERE run_id = $1 ORDER BY position",
+  "query": "SELECT provider_model_id, provider, model_name, display_name,\n                  price_in_micros_per_mtok, price_out_micros_per_mtok, total\n           FROM run_models WHERE run_id = $1 ORDER BY position",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,17 @@
             "name": "price_out_micros_per_mtok"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "total",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "total"
+          }
+        }
       }
     ],
     "parameters": {
@@ -81,8 +92,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "09fe0fcbfe8178dd2ff8ad5a36b1a6d683a92fbc8126db4dfda92aa6dd7e63bb"
+  "hash": "11b3ea193974517aed486352cd46d6e791402f1f3f8389fbb4bc186d93d7f948"
 }

@@ -56,6 +56,7 @@ pub fn failure_kind(k: ev::FailureKind) -> &'static str {
         ev::FailureKind::Timeout => "timeout",
         ev::FailureKind::InvalidRequest => "invalid_request",
         ev::FailureKind::ScorerError => "scorer_error",
+        ev::FailureKind::DeadLettered => "dead_lettered",
         ev::FailureKind::Unspecified => "unknown",
     }
 }

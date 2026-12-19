@@ -549,8 +549,11 @@ pub enum RunStatus {
     Pending,
     Expanding,
     Running,
+    /// Cancellation requested; results already on their way may still count.
+    Cancelling,
     Completed,
     Failed,
+    Cancelled,
 }
 
 impl RunStatus {
@@ -559,8 +562,10 @@ impl RunStatus {
             opb::RunStatus::Pending => Some(Self::Pending),
             opb::RunStatus::Expanding => Some(Self::Expanding),
             opb::RunStatus::Running => Some(Self::Running),
+            opb::RunStatus::Cancelling => Some(Self::Cancelling),
             opb::RunStatus::Completed => Some(Self::Completed),
             opb::RunStatus::Failed => Some(Self::Failed),
+            opb::RunStatus::Cancelled => Some(Self::Cancelled),
             opb::RunStatus::Unspecified => None,
         }
     }
@@ -581,9 +586,15 @@ pub struct Run {
     pub total_tasks: u32,
     pub succeeded: u32,
     pub failed: u32,
+    /// Tasks that never ran because the run was cancelled.
+    pub cancelled: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub failure_reason: Option<String>,
+    /// The run this one re-ran the errors of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_of: Option<String>,
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
@@ -606,7 +617,9 @@ impl TryFrom<opb::Run> for Run {
             total_tasks: r.total_tasks,
             succeeded: r.succeeded,
             failed: r.failed,
+            cancelled: r.cancelled,
             failure_reason: (!r.failure_reason.is_empty()).then_some(r.failure_reason),
+            retry_of: (!r.retry_of.is_empty()).then_some(r.retry_of),
             created_at: ts(r.created_at_ms),
             started_at: ts_opt(r.started_at_ms),
             finished_at: ts_opt(r.finished_at_ms),
@@ -679,6 +692,8 @@ pub enum ProgressState {
     Running,
     Completed,
     Failed,
+    /// Stopped early: `counts.total - counts.done` tasks never ran.
+    Cancelled,
 }
 
 impl ProgressState {
@@ -717,6 +732,7 @@ impl From<rpb::RunProgress> for RunProgress {
         let state = match rpb::RunState::try_from(p.state) {
             Ok(rpb::RunState::Completed) => ProgressState::Completed,
             Ok(rpb::RunState::Failed) => ProgressState::Failed,
+            Ok(rpb::RunState::Cancelled) => ProgressState::Cancelled,
             _ => ProgressState::Running,
         };
         RunProgress {
@@ -748,6 +764,7 @@ impl RunProgress {
         let state = match opb::RunStatus::try_from(run.status) {
             Ok(opb::RunStatus::Completed) => ProgressState::Completed,
             Ok(opb::RunStatus::Failed) => ProgressState::Failed,
+            Ok(opb::RunStatus::Cancelled) => ProgressState::Cancelled,
             _ => ProgressState::Running,
         };
         let counts = |total: u32| Counts { total, ..Counts::default() };

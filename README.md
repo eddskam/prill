@@ -8,13 +8,14 @@ define an eval (a prompt template plus a scorer), run it against several
 models at once across a pool of workers that respects provider rate limits
 and survives crashes, and compare runs side by side.
 
-> **Status: Days 1–7 of a 2-week build: week 1 is demo-able.** Done: the
-> infrastructure, the Catalog, the BFF REST API, runs end to end (the
-> Orchestrator fans a run out into tasks over Kafka; Workers call a mock LLM
-> provider and score the answers), the Results service (per-model
-> aggregates, per-sample results, live progress over SSE), and the React
-> web app on top of it all. Next: failure handling: leases, retries, a
-> dead-letter queue, cancellation and a chaos test (Days 8–9).
+> **Status: Days 1–9 of a 2-week build.** Done: the infrastructure, the
+> Catalog, the BFF REST API, runs end to end (the Orchestrator fans a run
+> out into tasks over Kafka; Workers call a mock LLM provider and score the
+> answers), the Results service (per-model aggregates, per-sample results,
+> live progress over SSE), the React web app, and failure handling: task
+> leases, retries, a dead-letter topic, cancellation, re-running errors and
+> a chaos test that kills Workers mid-run. Next: distributed rate limiting,
+> real provider adapters and LLM-as-judge (Day 10).
 
 ## Architecture
 
@@ -81,9 +82,32 @@ Solid lines are built; dotted lines are planned.
    many browsers are watching, and streams the snapshots over SSE.
 
 Delivery is at least once end to end, and recording is idempotent, which
-together give exactly-once counts. See [ADR 5](docs/adr/0005-runs-outbox-and-kafka.md)
-[ADR 6](docs/adr/0006-results-and-live-progress.md) covers results and live progress, and
-[ADR 7](docs/adr/0007-web-app.md) the web app.
+together give exactly-once counts. See [ADR 5](docs/adr/0005-runs-outbox-and-kafka.md).
+[ADR 6](docs/adr/0006-results-and-live-progress.md) covers results and live progress,
+[ADR 7](docs/adr/0007-web-app.md) the web app, and
+[ADR 8](docs/adr/0008-failure-handling.md) failure handling.
+
+### Guarantees
+
+- **Nothing is lost, nothing is counted twice.** Every task ends with
+  exactly one counted outcome (`succeeded`, `failed`, `dead` or
+  `cancelled`), however many times it was delivered or which processes
+  crashed. A redelivered or late result changes nothing.
+- **A stuck task is retried.** A Worker claims a task before calling the
+  model (`eval.leases`) and renews the claim every 20 s. If the claim lapses
+  for 60 s (the Worker died, hung or panicked), the Orchestrator re-queues
+  the task as its next attempt.
+- **A run always finishes.** After 3 lost attempts a task goes to the
+  `eval.dlq` topic and counts as an error ("gave up after 3 attempts"),
+  so one poison task can't hold a run open or keep crashing Workers.
+- **Cancelling stops spending.** Workers skip a cancelled run's queued
+  tasks without calling the model. Results recorded before the
+  cancellation are kept, and both services agree on exactly which ones,
+  because the cancellation is a marker in the same ordered stream as the
+  results.
+- **Checked under fire:** `make chaos` runs 5,000 tasks on 3 Worker
+  processes, kills 2 of them with `SIGKILL` halfway, and checks every
+  count in both services and both databases.
 
 Design decisions are in [`docs/adr/`](docs/adr/).
 
@@ -168,6 +192,8 @@ Lists use cursor pagination: `?limit=25&cursor=<next_cursor>`.
 | POST | `/evals/preview` | `{"dataset_version_id", "prompt_template", "limit"?}`: the template rendered against the first samples (default 3, at most 10) |
 | POST | `/runs` | `{"eval_id", "eval_version"?, "model_ids": [...], "max_output_tokens"?}`; returns `201` with status `pending` |
 | GET | `/runs`, `/runs/{id}` | `?eval_id=` filter; the detail has per-model `succeeded`/`failed` counts |
+| POST | `/runs/{id}/cancel` | Returns the run as `cancelling`; it becomes `cancelled` once in-flight results are settled. `409` if already finished |
+| POST | `/runs/{id}/rerun-errors` | A finished run's errored tasks as a new run (`retry_of` links back); `201`, or `409` if there are no errors |
 | GET | `/runs/{id}/events` | **Server-Sent Events**: a `progress` snapshot at once, another on each change, then `end`; the stream then closes |
 | GET | `/runs/{id}/summary` | Per model: pass rate, mean score, p50/p95 latency, tokens, cost, errors by kind |
 | GET | `/runs/{id}/results` | Per-sample prompt, expected, output, score; `?model_id=`, `?outcome=passed\|failed\|errored`, paged |
@@ -186,7 +212,9 @@ pass rate is `passed / (passed + failed)`.
 
 For now runs accept only `mock` models, and evals scored by `llm_judge`
 are refused (both arrive on Day 10). Run statuses: `pending` → `expanding`
-→ `running` → `completed` (or `failed`).
+→ `running` → `completed` (or `failed`), or `cancelling` → `cancelled`.
+An error's kind is one of `timeout`, `rate_limited`, `provider_error`,
+`invalid_request` and the like, or `dead_lettered` when every attempt was lost.
 
 Dataset format, one JSON object per line:
 
@@ -200,6 +228,7 @@ Dataset format, one JSON object per line:
 make test   # Rust unit and integration tests (Docker required) and the web app's tests
 make lint   # clippy (warnings as errors); the web app's tsc, ESLint and Prettier
 make e2e    # the browser test, against a running `make dev`
+make chaos  # kill Workers mid-run (stop `make dev` first; it starts its own services)
 ```
 
 - **Unit tests:** JSONL parsing, template and scorer validation, password
@@ -216,6 +245,15 @@ make e2e    # the browser test, against a running `make dev`
   duplicate and conflicting redelivered results count once; a crash
   mid-expansion resumes without duplicates; unrunnable runs are refused
   and leave nothing behind.
+- **Failure-handling tests:** with a 1.5 s lease, a task whose call hangs
+  is retried as attempt 2, then 3, then dead-lettered, and the run
+  finishes in both services; a cancelled run stops at its marker (results
+  after it are ignored, unstarted tasks are skipped through the Redis
+  flag) and its errors re-run as a linked new run; Workers claim,
+  heartbeat, skip cancelled runs and give up on over-delivered tasks.
+- **Chaos test** (`make chaos`): real processes. 5,000 tasks, 3 Workers,
+  2 killed with `SIGKILL` halfway. Passes only if the run completes with
+  5,000 distinct results and both services agree on every count.
 - **Worker tests:** retries, timeouts and non-retryable errors against the
   mock LLM; on Redpanda, every scorer, unsupported providers, a junk
   message, and offsets committed only after results are published.
@@ -252,7 +290,7 @@ make e2e    # the browser test, against a running `make dev`
 | 3–4 | Orchestrator and Worker with the Mock provider; tasks flow through Kafka | ✅ |
 | 5 | Results service, aggregates, Redis pub/sub, SSE | ✅ |
 | 6–7 | React UI: datasets, eval builder, run launcher, live progress | ✅ |
-| 8–9 | Leases, retries, DLQ, idempotency, cancellation, chaos test | |
+| 8–9 | Leases, retries, DLQ, idempotency, cancellation, chaos test | ✅ |
 | 10 | Distributed rate limiting, real provider adapters, LLM-as-judge | |
 | 11 | CI pipeline, coverage | |
 | 12 | OpenTelemetry tracing, Grafana, run comparison | |

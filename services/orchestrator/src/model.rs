@@ -63,8 +63,10 @@ pub enum RunStatus {
     Pending,
     Expanding,
     Running,
+    Cancelling,
     Completed,
     Failed,
+    Cancelled,
 }
 
 impl RunStatus {
@@ -73,7 +75,9 @@ impl RunStatus {
             "pending" => RunStatus::Pending,
             "expanding" => RunStatus::Expanding,
             "running" => RunStatus::Running,
+            "cancelling" => RunStatus::Cancelling,
             "completed" => RunStatus::Completed,
+            "cancelled" => RunStatus::Cancelled,
             _ => RunStatus::Failed,
         }
     }
@@ -83,9 +87,16 @@ impl RunStatus {
             RunStatus::Pending => pb::RunStatus::Pending,
             RunStatus::Expanding => pb::RunStatus::Expanding,
             RunStatus::Running => pb::RunStatus::Running,
+            RunStatus::Cancelling => pb::RunStatus::Cancelling,
             RunStatus::Completed => pb::RunStatus::Completed,
             RunStatus::Failed => pb::RunStatus::Failed,
+            RunStatus::Cancelled => pb::RunStatus::Cancelled,
         }
+    }
+
+    /// Completed, failed or cancelled: nothing more will change.
+    pub fn is_final(self) -> bool {
+        matches!(self, RunStatus::Completed | RunStatus::Failed | RunStatus::Cancelled)
     }
 }
 
@@ -147,7 +158,7 @@ mod tests {
         ] {
             assert_eq!(scorer_from_db(scorer_to_db(s).unwrap().0), s);
         }
-        for s in ["pending", "expanding", "running", "completed", "failed"] {
+        for s in ["pending", "expanding", "running", "cancelling", "completed", "failed", "cancelled"] {
             assert_eq!(format!("{:?}", RunStatus::parse(s)).to_lowercase(), s);
         }
     }

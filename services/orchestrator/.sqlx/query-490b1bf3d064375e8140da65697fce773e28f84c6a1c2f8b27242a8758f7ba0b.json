@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE runs SET status = 'cancelled', cancelled = $2, finished_at = now(), updated_at = now()\n           WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "490b1bf3d064375e8140da65697fce773e28f84c6a1c2f8b27242a8758f7ba0b"
+}

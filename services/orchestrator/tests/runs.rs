@@ -257,7 +257,12 @@ async fn interrupted_expansion_resumes_without_duplicates() {
     let pg = TestPostgres::start().await;
     let catalog = TestCatalog::start(&pg.url("postgres")).await;
     let pool = orchestrator_db(&pg).await;
-    let svc = OrchestratorGrpc::new(pool.clone(), catalog.client(), Arc::new(Notify::new()));
+    let svc = OrchestratorGrpc::new(
+        pool.clone(),
+        catalog.client(),
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+    );
 
     let owner = catalog.member("owner@example.com").await;
     let (admin, _) = catalog.admin().await;
@@ -311,7 +316,12 @@ async fn runs_that_cannot_execute_are_refused_up_front() {
     let pg = TestPostgres::start().await;
     let catalog = TestCatalog::start(&pg.url("postgres")).await;
     let pool = orchestrator_db(&pg).await;
-    let svc = OrchestratorGrpc::new(pool.clone(), catalog.client(), Arc::new(Notify::new()));
+    let svc = OrchestratorGrpc::new(
+        pool.clone(),
+        catalog.client(),
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+    );
 
     let owner = catalog.member("owner@example.com").await;
     let (admin, _) = catalog.admin().await;

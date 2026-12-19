@@ -18,6 +18,7 @@ prill-messaging = { version = "0.1.0", path = "../../crates/messaging" }
 prill-proto = { version = "0.1.0", path = "../../crates/proto" }
 futures = "0.3.34"
 prost = "0.14.6"
+redis = { version = "1.8.5", default-features = false, features = ["tokio-comp", "connection-manager"] }
 serde_json = "1.0.157"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
 thiserror = "2.0.21"
@@ -30,6 +31,12 @@ tracing = "0.1.44"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 
 [dev-dependencies]
+prill-common = { path = "../../crates/common" }
+prill-messaging = { path = "../../crates/messaging" }
+prost = "0.14.6"
+uuid = { version = "1.29.3", features = ["v7"] }
+anyhow = "1.0.105"
+redis = { version = "1.8.5", default-features = false, features = ["tokio-comp"] }
 prill-testkit = { path = "../../crates/testkit" }
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio"] }
 tokio = { version = "1.54.2", features = ["full"] }

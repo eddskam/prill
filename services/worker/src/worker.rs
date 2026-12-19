@@ -1,30 +1,42 @@
-//! The consume → process → publish loop.
+//! The consume → claim → process → publish loop.
 //!
 //! Up to `concurrency` tasks run at once. A task's offset is stored only
 //! after its result has been acknowledged by Kafka, and only up to the
 //! oldest task still running (see `offsets`), so a crash at any point means
 //! redelivery, never loss.
+//!
+//! Before running a task the worker claims it on `eval.leases`, and renews
+//! the claim while it runs. Once claimed, the Orchestrator's lease sweeper
+//! guarantees the task is retried if no result arrives. That is what lets
+//! the worker move past a task without a result: one whose run was
+//! cancelled (never claimed: the cancellation covers it), one delivered too
+//! many times, or one that panicked.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
+use futures::FutureExt as _;
 use prill_messaging::rdkafka::Message as _;
 use prill_messaging::rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
 use prill_messaging::rdkafka::producer::FutureProducer;
 use prill_messaging::rdkafka::{Offset, TopicPartitionList};
+use prill_messaging::{EVAL_RESULT_TYPE, TASK_CLAIM_TYPE};
 use prill_proto::events::v1 as ev;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Settings;
+use crate::gate::{Decision, Gate};
 use crate::offsets::OffsetTracker;
 use crate::pipeline::Pipeline;
 use crate::provider::{MessagesClient, Providers, RetryPolicy};
 
 pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Result<()> {
-    let topics = [settings.topics.tasks.as_str(), settings.topics.results.as_str()];
+    let topics =
+        [settings.topics.tasks.as_str(), settings.topics.results.as_str(), settings.topics.leases.as_str()];
     prill_messaging::ensure_topics(&settings.brokers, &topics, settings.partitions, Duration::from_secs(60))
         .await
         .context("creating Kafka topics")?;
@@ -44,6 +56,10 @@ pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Res
     )?);
     consumer.subscribe(&[&settings.topics.tasks]).context("subscribing to tasks")?;
     let producer = prill_messaging::producer(&settings.brokers, &settings.worker_id)?;
+    let gate = Arc::new(
+        Gate::new(settings.redis_url.as_deref(), settings.max_deliveries)
+            .context("invalid WORKER_REDIS_URL")?,
+    );
     let tracker = Arc::new(Mutex::new(OffsetTracker::default()));
     let slots = Arc::new(Semaphore::new(settings.concurrency));
     let mut running = JoinSet::new();
@@ -75,7 +91,12 @@ pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Res
         let ctx = TaskContext {
             pipeline: pipeline.clone(),
             producer: producer.clone(),
+            gate: gate.clone(),
             results_topic: settings.topics.results.clone(),
+            leases_topic: settings.topics.leases.clone(),
+            worker_id: settings.worker_id.clone(),
+            heartbeat_interval: settings.heartbeat_interval,
+            max_hold: settings.max_hold,
             shutdown: shutdown.clone(),
         };
         let (consumer, tracker) = (consumer.clone(), tracker.clone());
@@ -84,7 +105,7 @@ pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Res
             let done = match task {
                 Ok(task) => ctx.handle(task).await,
                 Err(e) => {
-                    // Poison message: skip it (a dead-letter topic comes later).
+                    // Unreadable: there's no task ID to lease, retry or dead-letter, so skip it.
                     tracing::warn!(partition, offset, error = %e, "skipping unreadable task");
                     true
                 }
@@ -120,32 +141,121 @@ pub async fn run(settings: Settings, shutdown: CancellationToken) -> anyhow::Res
 struct TaskContext {
     pipeline: Arc<Pipeline>,
     producer: FutureProducer,
+    gate: Arc<Gate>,
     results_topic: String,
+    leases_topic: String,
+    worker_id: String,
+    heartbeat_interval: Duration,
+    max_hold: Duration,
     shutdown: CancellationToken,
 }
 
 impl TaskContext {
-    /// Runs the task and publishes its result. Returns `false` if shutdown
-    /// interrupted publishing: the task's offset must then not be stored.
+    /// Claims the task, runs it and publishes its result. Returns `false` if
+    /// shutdown interrupted publishing: the task's offset must then not be
+    /// stored.
     async fn handle(&self, task: ev::EvalTask) -> bool {
-        let result = self.pipeline.process(&task).await;
+        let decision = self.gate.check(&task).await;
+        if decision == Decision::SkipCancelled {
+            tracing::debug!(task_id = %task.task_id, run_id = %task.run_id, "run cancelled; skipping task");
+            return true;
+        }
+        let claim = self.claim(&task, ev::ClaimKind::Started);
+        if !self
+            .publish_until_acked(&task.task_id, &self.leases_topic, &task.task_id, TASK_CLAIM_TYPE, &claim)
+            .await
+        {
+            return false;
+        }
+        if let Decision::SkipOverDelivered(n) = decision {
+            // Claimed but not run: the lease lapses and the Orchestrator
+            // retries the task as its next attempt, or dead-letters it.
+            tracing::warn!(task_id = %task.task_id, attempt = task.attempt, deliveries = n, "task delivered too many times; leaving it to the lease sweeper");
+            return true;
+        }
+        let Some(result) = self.process_with_heartbeats(&task).await else {
+            // It panicked. No result: the lease lapses and the task is retried.
+            return true;
+        };
+        self.publish_until_acked(
+            &task.task_id,
+            &self.results_topic,
+            &result.run_id,
+            EVAL_RESULT_TYPE,
+            &result,
+        )
+        .await
+    }
+
+    /// Runs the task, renewing its lease every `heartbeat_interval` for up to
+    /// `max_hold`. `None` if the task panicked.
+    async fn process_with_heartbeats(&self, task: &ev::EvalTask) -> Option<ev::EvalResult> {
+        let work = AssertUnwindSafe(self.pipeline.process(task)).catch_unwind();
+        tokio::pin!(work);
+        let started = tokio::time::Instant::now();
+        let mut beats = tokio::time::interval_at(started + self.heartbeat_interval, self.heartbeat_interval);
+        loop {
+            tokio::select! {
+                done = &mut work => {
+                    return match done {
+                        Ok(result) => Some(result),
+                        Err(panic) => {
+                            let why = panic
+                                .downcast_ref::<&str>()
+                                .map(|s| (*s).to_owned())
+                                .or_else(|| panic.downcast_ref::<String>().cloned())
+                                .unwrap_or_default();
+                            tracing::error!(task_id = %task.task_id, why, "task panicked; leaving it to the lease sweeper");
+                            None
+                        }
+                    };
+                }
+                now = beats.tick() => {
+                    if now - started < self.max_hold {
+                        // Fire and forget: a lost heartbeat is covered by the next.
+                        let beat = self.claim(task, ev::ClaimKind::Heartbeat);
+                        let key = &task.task_id;
+                        if let Err(e) = prill_messaging::publish(&self.producer, &self.leases_topic, key, TASK_CLAIM_TYPE, &beat) {
+                            tracing::debug!(task_id = %task.task_id, error = %e, "heartbeat not sent");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn claim(&self, task: &ev::EvalTask, kind: ev::ClaimKind) -> ev::TaskClaim {
+        ev::TaskClaim {
+            task_id: task.task_id.clone(),
+            run_id: task.run_id.clone(),
+            attempt: task.attempt,
+            worker_id: self.worker_id.clone(),
+            kind: kind as i32,
+            at_ms: now_ms(),
+        }
+    }
+
+    /// Publishes, retrying with backoff until Kafka acknowledges. `false`
+    /// only if shutdown came first. A claim is waited for too: only once
+    /// Kafka has it is the task sure to be retried if this worker gives up.
+    async fn publish_until_acked<M: prost::Message>(
+        &self,
+        task_id: &str,
+        topic: &str,
+        key: &str,
+        kind: &'static str,
+        message: &M,
+    ) -> bool {
         let mut backoff = Duration::from_millis(200);
         loop {
-            let sent = prill_messaging::publish(
-                &self.producer,
-                &self.results_topic,
-                &result.run_id,
-                prill_messaging::EVAL_RESULT_TYPE,
-                &result,
-            );
-            let outcome = match sent {
+            let outcome = match prill_messaging::publish(&self.producer, topic, key, kind, message) {
                 Ok(delivery) => prill_messaging::delivered(delivery).await,
                 Err(e) => Err(e),
             };
             match outcome {
                 Ok(()) => return true,
                 Err(e) => {
-                    tracing::warn!(task_id = %task.task_id, error = %e, "could not publish result; retrying");
+                    tracing::warn!(%task_id, topic, error = %e, "could not publish; retrying");
                     tokio::select! {
                         () = self.shutdown.cancelled() => return false,
                         () = tokio::time::sleep(backoff) => {}
@@ -155,6 +265,13 @@ impl TaskContext {
             }
         }
     }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn store_offset(consumer: &StreamConsumer, topic: &str, partition: i32, next: i64) {

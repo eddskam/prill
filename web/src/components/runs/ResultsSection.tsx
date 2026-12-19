@@ -8,7 +8,7 @@ import { ErrorState, LoadMore, PageLoading } from "@/components/app/States";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { formatInt, formatMs } from "@/lib/format";
+import { errorKindLabel, formatInt, formatMs } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 import { OutcomeBadge } from "./badges";
@@ -132,7 +132,9 @@ export function ResultsSection({
                       </TableCell>
                       <TableCell className="max-w-xs truncate font-mono text-xs">
                         {r.output ?? (
-                          <span className="text-muted-foreground">{r.error?.kind.replaceAll("_", " ")}</span>
+                          <span className="text-muted-foreground">
+                            {r.error && errorKindLabel(r.error.kind)}
+                          </span>
                         )}
                       </TableCell>
                       <TableCell className="max-w-40 truncate font-mono text-xs">
@@ -190,7 +192,7 @@ export function ResultDetail({ result: r }: { result: TaskResult }) {
         <Block label="Output">{r.output ?? "—"}</Block>
         <Block label="Expected">{r.expected ?? "—"}</Block>
         {r.score_detail && <Block label="Why">{r.score_detail}</Block>}
-        {r.error && <Block label={`Error: ${r.error.kind.replaceAll("_", " ")}`}>{r.error.message}</Block>}
+        {r.error && <Block label={`Error: ${errorKindLabel(r.error.kind)}`}>{r.error.message}</Block>}
         <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-xs">
           <span>score {r.score ?? "—"}</span>
           <span>

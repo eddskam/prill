@@ -1,0 +1,357 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO runs (id, owner_id, owner_role, eval_id, eval_name, eval_version, eval_version_id,\n                             dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,\n                             max_output_tokens, status, sample_count, model_count, total_tasks,\n                             expanded_samples, started_at, retry_of)\n           SELECT $1, $2, owner_role, eval_id, eval_name, eval_version, eval_version_id,\n                  dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,\n                  max_output_tokens, 'running', $4, $5, $6, $4, now(), id\n           FROM runs WHERE id = $3\n           RETURNING *",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "owner_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "owner_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_role",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "owner_role"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "eval_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "eval_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "eval_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "eval_name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "eval_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "eval_version"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "eval_version_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "eval_version_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "dataset_version_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "dataset_version_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "dataset_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "dataset_name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "prompt_template",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "prompt_template"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "scorer_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "scorer_type"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "scorer_config",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "scorer_config"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "max_output_tokens",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "max_output_tokens"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "sample_count",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "sample_count"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "model_count",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "model_count"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "total_tasks",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "total_tasks"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "expanded_samples",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "expanded_samples"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "expansion_cursor",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "expansion_cursor"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "succeeded",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "succeeded"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "failed",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "failed"
+          }
+        }
+      },
+      {
+        "ordinal": 21,
+        "name": "failure_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "failure_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 22,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 23,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 24,
+        "name": "started_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "ordinal": 25,
+        "name": "finished_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "finished_at"
+          }
+        }
+      },
+      {
+        "ordinal": 26,
+        "name": "cancelled",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "cancelled"
+          }
+        }
+      },
+      {
+        "ordinal": 27,
+        "name": "retry_of",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "retry_of"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "d71b4c0939c4464260a125ab5db923932bea5ea8454a5f0c75240abced98eccf"
+}

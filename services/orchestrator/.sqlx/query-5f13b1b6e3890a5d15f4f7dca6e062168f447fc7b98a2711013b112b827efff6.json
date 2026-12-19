@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tasks SET lease_owner = $3,\n                            lease_expires_at = now() + make_interval(secs => $5::float8 / 1000)\n           WHERE id = $1 AND attempt = $2 AND status = 'queued'\n             AND ($4 OR lease_owner = $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Text",
+        "Bool",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5f13b1b6e3890a5d15f4f7dca6e062168f447fc7b98a2711013b112b827efff6"
+}

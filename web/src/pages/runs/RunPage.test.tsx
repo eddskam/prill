@@ -35,6 +35,9 @@ function backend() {
   );
   return {
     resultRequests,
+    cancel() {
+      detail = runDetail("cancelling");
+    },
     finish() {
       detail = runDetail("completed");
       sum = summary(progress("completed", [7, 2, 1], [10, 0, 0]));
@@ -101,6 +104,61 @@ describe("run page", () => {
     await waitFor(() =>
       expect(within(screen.getByTestId("result-row")).getByText("timeout")).toBeInTheDocument(),
     );
+  });
+
+  it("cancels a running run after asking", async () => {
+    const api = backend();
+    let cancelled = 0;
+    server.use(
+      http.post(`/api/v1/runs/${RUN_ID}/cancel`, () => {
+        cancelled += 1;
+        api.cancel();
+        return HttpResponse.json({ ...runDetail("cancelling"), models: undefined });
+      }),
+    );
+    const { user } = renderApp(`/runs/${RUN_ID}`);
+    await screen.findByRole("heading", { name: /arithmetic/ });
+    const stream = FakeEventSource.latest();
+    act(() => stream.emit("progress", progress("running", [3, 1, 0], [4, 0, 0])));
+
+    await user.click(screen.getByRole("button", { name: "Cancel run" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Keep running" }));
+    expect(cancelled).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "Cancel run" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel run" }));
+    expect(await screen.findByRole("button", { name: "Cancelling…" })).toBeDisabled();
+    expect(cancelled).toBe(1);
+
+    act(() => {
+      stream.emit("progress", progress("cancelled", [3, 1, 0], [4, 0, 0]));
+      stream.emit("end", { state: "cancelled" });
+    });
+    expect(await screen.findByText("This run was cancelled")).toBeInTheDocument();
+    expect(screen.getByText(/12 of 20 tasks were cancelled before they finished/)).toBeInTheDocument();
+    expect(screen.getByText("12 cancelled")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Cancel/ })).not.toBeInTheDocument();
+  });
+
+  it("re-runs a finished run's errors as a new run", async () => {
+    const api = backend();
+    api.finish();
+    const NEXT = "0195b3c2-bbbb-7000-8000-000000000043";
+    server.use(
+      http.post(`/api/v1/runs/${RUN_ID}/rerun-errors`, () =>
+        HttpResponse.json(
+          { ...runDetail("running"), id: NEXT, total_tasks: 1, retry_of: RUN_ID },
+          { status: 201 },
+        ),
+      ),
+    );
+    const { user, router } = renderApp(`/runs/${RUN_ID}`);
+    await screen.findByRole("heading", { name: /arithmetic/ });
+    act(() => FakeEventSource.latest().emit("progress", progress("completed", [7, 2, 1], [10, 0, 0])));
+
+    await user.click(await screen.findByRole("button", { name: "Re-run 1 error" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/runs/${NEXT}`));
   });
 
   it("says so when the run isn't yours", async () => {

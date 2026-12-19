@@ -19,6 +19,8 @@ use tonic::transport::Channel;
 
 use crate::config::Settings;
 use crate::expander::Expander;
+use crate::flags::CancelFlags;
+use crate::leases::{LeaseConsumer, Sweeper};
 use crate::relay::Relay;
 use crate::results::ResultsConsumer;
 use crate::service::OrchestratorGrpc;
@@ -34,16 +36,17 @@ pub async fn connect(database_url: &str, max_connections: u32) -> sqlx::Result<P
 }
 
 /// Runs the Orchestrator until `shutdown` is cancelled: the gRPC API, the
-/// expander, the outbox relay and the results consumer. If any of them fails
-/// or stops on its own, `shutdown` is cancelled and the rest stop too.
+/// expander, the outbox relay, the results and lease consumers, and the lease
+/// sweeper. If any of them fails or stops on its own, `shutdown` is cancelled
+/// and the rest stop too.
 pub async fn run(
     listener: TcpListener,
     pool: PgPool,
     settings: Settings,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
-    let topics =
-        [settings.topics.tasks.as_str(), settings.topics.results.as_str(), settings.topics.runs.as_str()];
+    let t = &settings.topics;
+    let topics = [t.tasks.as_str(), t.results.as_str(), t.runs.as_str(), t.leases.as_str(), t.dlq.as_str()];
     prill_messaging::ensure_topics(&settings.brokers, &topics, settings.partitions, Duration::from_secs(60))
         .await
         .context("creating Kafka topics")?;
@@ -54,6 +57,10 @@ pub async fn run(
     let producer = prill_messaging::producer(&settings.brokers, "orchestrator")?;
     let consumer = prill_messaging::consumer(&settings.brokers, &settings.consumer_group, "orchestrator")?;
     consumer.subscribe(&[&settings.topics.results]).context("subscribing to results")?;
+    let lease_group = format!("{}-leases", settings.consumer_group);
+    let lease_consumer = prill_messaging::consumer(&settings.brokers, &lease_group, "orchestrator")?;
+    lease_consumer.subscribe(&[&settings.topics.leases]).context("subscribing to leases")?;
+    let flags = Arc::new(CancelFlags::new(settings.redis_url.as_deref()).context("invalid ORCH_REDIS_URL")?);
 
     let expand_wakeup = Arc::new(Notify::new());
     let relay_wakeup = Arc::new(Notify::new());
@@ -74,11 +81,22 @@ pub async fn run(
         producer,
         topic: settings.topics.tasks.clone(),
         runs_topic: settings.topics.runs.clone(),
+        results_topic: settings.topics.results.clone(),
+        dlq_topic: settings.topics.dlq.clone(),
+        flags,
         batch: settings.relay_batch,
         poll_interval: settings.poll_interval,
-        wakeup: relay_wakeup,
+        wakeup: relay_wakeup.clone(),
     };
     let results = ResultsConsumer { pool: pool.clone(), consumer };
+    let leases = LeaseConsumer { pool: pool.clone(), consumer: lease_consumer, lease: settings.lease };
+    let sweeper = Sweeper {
+        pool: pool.clone(),
+        interval: settings.sweep_interval,
+        max_attempts: settings.max_attempts,
+        batch: settings.relay_batch,
+        relay_wakeup: relay_wakeup.clone(),
+    };
     let token = shutdown.clone();
     tasks.spawn(async move {
         expander.run(token).await;
@@ -94,10 +112,20 @@ pub async fn run(
         results.run(token).await;
         Ok(())
     });
+    let token = shutdown.clone();
+    tasks.spawn(async move {
+        leases.run(token).await;
+        Ok(())
+    });
+    let token = shutdown.clone();
+    tasks.spawn(async move {
+        sweeper.run(token).await;
+        Ok(())
+    });
 
     let (health_reporter, health_service) = tonic_health::server::health_reporter();
     health_reporter.set_serving::<OrchestratorServiceServer<OrchestratorGrpc>>().await;
-    let service = OrchestratorGrpc::new(pool, catalog, expand_wakeup);
+    let service = OrchestratorGrpc::new(pool, catalog, expand_wakeup, relay_wakeup);
     let serve = tonic::transport::Server::builder()
         .add_service(health_service)
         .add_service(OrchestratorServiceServer::new(service))

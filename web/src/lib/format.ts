@@ -21,6 +21,14 @@ export function formatPrice(microsPerMTok: number) {
   return usd === 0 ? "free" : `$${Number(usd.toFixed(4))} / MTok`;
 }
 
+/**
+ * An error kind for people: `rate_limited` -> "rate limited". A dead-lettered
+ * task is one whose every attempt was lost (crashed or hung Workers).
+ */
+export function errorKindLabel(kind: string) {
+  return kind === "dead_lettered" ? "gave up after 3 attempts" : kind.replaceAll("_", " ");
+}
+
 export function formatPercent(ratio: number | null | undefined, digits = 1) {
   if (ratio === null || ratio === undefined) return "—";
   return `${Number((ratio * 100).toFixed(digits))}%`;

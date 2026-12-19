@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT t.id, t.run_id, t.attempt, t.sample_id, t.sample_ordinal, t.prompt, t.expected, t.created_at,\n                  t.provider_model_id, m.provider, m.model_name, r.scorer_type, r.scorer_config,\n                  r.max_output_tokens\n           FROM tasks t\n           JOIN runs r ON r.id = t.run_id\n           JOIN run_models m ON m.run_id = t.run_id AND m.provider_model_id = t.provider_model_id\n           WHERE t.status = 'pending'\n           ORDER BY t.id\n           LIMIT $1\n           FOR UPDATE OF t SKIP LOCKED",
+  "query": "SELECT t.id, t.run_id, t.attempt, t.sample_id, t.sample_ordinal, t.prompt, t.expected, t.created_at,\n                  t.provider_model_id, m.provider, m.model_name, r.scorer_type, r.scorer_config,\n                  r.max_output_tokens, t.dead_letter_reason\n           FROM tasks t\n           JOIN runs r ON r.id = t.run_id\n           JOIN run_models m ON m.run_id = t.run_id AND m.provider_model_id = t.provider_model_id\n           WHERE t.status = 'pending'\n             -- A cancelled run's tasks are never sent; the cancellation\n             -- marks them cancelled.\n             AND r.status NOT IN ('cancelling', 'cancelled')\n           ORDER BY t.id\n           LIMIT $1\n           FOR UPDATE OF t SKIP LOCKED",
   "describe": {
     "columns": [
       {
@@ -156,6 +156,17 @@
             "name": "max_output_tokens"
           }
         }
+      },
+      {
+        "ordinal": 14,
+        "name": "dead_letter_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "dead_letter_reason"
+          }
+        }
       }
     ],
     "parameters": {
@@ -177,8 +188,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "c013030f17c813584894cdc2162ad3ae8c0d9a59524a6bfe16083d8bee979a0b"
+  "hash": "7975fb610a9781d457aa01be38304c0ed80117d4bde86f08e39ec30d172c284d"
 }

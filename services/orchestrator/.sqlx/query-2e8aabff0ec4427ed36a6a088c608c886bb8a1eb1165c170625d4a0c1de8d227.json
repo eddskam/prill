@@ -288,6 +288,28 @@
             "name": "finished_at"
           }
         }
+      },
+      {
+        "ordinal": 26,
+        "name": "cancelled",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "cancelled"
+          }
+        }
+      },
+      {
+        "ordinal": 27,
+        "name": "retry_of",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "retry_of"
+          }
+        }
       }
     ],
     "parameters": {
@@ -322,6 +344,8 @@
       false,
       false,
       true,
+      true,
+      false,
       true
     ]
   },

@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT total_tasks, succeeded, failed FROM runs WHERE id = $1 AND status = 'cancelling' FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "total_tasks",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "total_tasks"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "succeeded",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "succeeded"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "failed",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "failed"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a769544cfaf0fde40e5b8e8c75514ac1ab05e30d855d2d5ae28cffc14e070bb0"
+}

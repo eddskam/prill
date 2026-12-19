@@ -2,6 +2,10 @@
 //! consumer group. The Orchestrator reads `eval.results` too, in its group:
 //! Kafka delivers every result to both.
 //!
+//! `eval.results` also carries the Orchestrator's `RunControl` markers. A
+//! cancellation marker sits at one point among the run's results, the same
+//! point for both consumers, so both agree on exactly which results count.
+//!
 //! An offset is stored only after the message's effect is committed to
 //! Postgres, so a crash replays messages rather than losing them; replays
 //! are harmless because applying either kind of message is idempotent.
@@ -38,6 +42,7 @@ enum Change<'a> {
     Result(NewResult<'a>),
     Started(StartedRun<'a>),
     Finished { run_id: Uuid, state: &'static str, reason: Option<&'a str>, total: i32, at: DateTime<Utc> },
+    Cancelled { run_id: Uuid, at: DateTime<Utc> },
 }
 
 impl ResultsConsumer {
@@ -81,7 +86,19 @@ impl ResultsConsumer {
         };
         let result: ev::EvalResult;
         let run_event: ev::RunEvent;
-        let change = if m.topic() == self.results_topic {
+        let change = if m.topic() == self.results_topic
+            && prill_messaging::event_type(m).as_deref() == Some(prill_messaging::RUN_CONTROL_TYPE)
+        {
+            let control: ev::RunControl = match prill_messaging::decode(m, prill_messaging::RUN_CONTROL_TYPE)
+            {
+                Ok(c) => c,
+                Err(e) => return skip(&e.to_string()),
+            };
+            match to_control(&control) {
+                Ok(c) => c,
+                Err(why) => return skip(why),
+            }
+        } else if m.topic() == self.results_topic {
             result = match prill_messaging::decode(m, prill_messaging::EVAL_RESULT_TYPE) {
                 Ok(r) => r,
                 Err(e) => return skip(&e.to_string()),
@@ -124,12 +141,17 @@ impl ResultsConsumer {
                 if repo::record_result(&self.pool, r).await? {
                     self.dirty.mark(r.run_id);
                 } else {
-                    tracing::debug!(task_id = %r.task_id, "duplicate result ignored");
+                    tracing::debug!(task_id = %r.task_id, "duplicate result, or its run was cancelled; ignored");
                 }
             }
             Change::Started(s) => {
                 repo::apply_run_started(&self.pool, s).await?;
                 self.dirty.mark(s.run_id);
+            }
+            Change::Cancelled { run_id, at } => {
+                repo::apply_run_cancelled(&self.pool, *run_id, *at).await?;
+                tracing::info!(%run_id, "run cancelled");
+                self.dirty.mark_urgent(*run_id);
             }
             Change::Finished { run_id, state, reason, total, at } => {
                 repo::apply_run_finished(&self.pool, *run_id, state, *reason, *total, *at).await?;
@@ -203,38 +225,44 @@ fn to_result(r: &ev::EvalResult) -> Result<NewResult<'_>, &'static str> {
 fn to_run_change(e: &ev::RunEvent) -> Result<Change<'_>, &'static str> {
     let run_id = uuid(&e.run_id)?;
     match &e.event {
-        Some(ev::run_event::Event::Started(s)) => Ok(Change::Started(StartedRun {
-            run_id,
-            owner_id: uuid(&s.owner_id)?,
-            eval_id: uuid(&s.eval_id)?,
-            eval_name: &s.eval_name,
-            eval_version: int(s.eval_version),
-            dataset_name: &s.dataset_name,
-            total_tasks: int(s.total_tasks),
-            created_at: time(s.created_at_ms).unwrap_or_else(Utc::now),
-            models: s
-                .models
-                .iter()
-                .map(|m| {
-                    Ok(StartedModel {
-                        provider_model_id: uuid(&m.provider_model_id)?,
-                        provider: model::provider_to_db(
-                            cat::Provider::try_from(m.provider).unwrap_or(cat::Provider::Unspecified),
-                        ),
-                        model_name: &m.model_name,
-                        display_name: &m.display_name,
-                        price_in_micros_per_mtok: i64::try_from(m.price_in_micros_per_mtok)
-                            .unwrap_or(i64::MAX),
-                        price_out_micros_per_mtok: i64::try_from(m.price_out_micros_per_mtok)
-                            .unwrap_or(i64::MAX),
+        Some(ev::run_event::Event::Started(s)) => {
+            // Events from before per-model totals existed split evenly.
+            let even = if s.models.is_empty() { 0 } else { int(s.total_tasks) / s.models.len() as i32 };
+            Ok(Change::Started(StartedRun {
+                run_id,
+                owner_id: uuid(&s.owner_id)?,
+                eval_id: uuid(&s.eval_id)?,
+                eval_name: &s.eval_name,
+                eval_version: int(s.eval_version),
+                dataset_name: &s.dataset_name,
+                total_tasks: int(s.total_tasks),
+                created_at: time(s.created_at_ms).unwrap_or_else(Utc::now),
+                models: s
+                    .models
+                    .iter()
+                    .map(|m| {
+                        Ok(StartedModel {
+                            total: if m.total_tasks > 0 { int(m.total_tasks) } else { even },
+                            provider_model_id: uuid(&m.provider_model_id)?,
+                            provider: model::provider_to_db(
+                                cat::Provider::try_from(m.provider).unwrap_or(cat::Provider::Unspecified),
+                            ),
+                            model_name: &m.model_name,
+                            display_name: &m.display_name,
+                            price_in_micros_per_mtok: i64::try_from(m.price_in_micros_per_mtok)
+                                .unwrap_or(i64::MAX),
+                            price_out_micros_per_mtok: i64::try_from(m.price_out_micros_per_mtok)
+                                .unwrap_or(i64::MAX),
+                        })
                     })
-                })
-                .collect::<Result<_, &'static str>>()?,
-        })),
+                    .collect::<Result<_, &'static str>>()?,
+            }))
+        }
         Some(ev::run_event::Event::Finished(f)) => {
             let state = match ev::RunOutcome::try_from(f.outcome) {
                 Ok(ev::RunOutcome::Completed) => "completed",
                 Ok(ev::RunOutcome::Failed) => "failed",
+                Ok(ev::RunOutcome::Cancelled) => "cancelled",
                 _ => return Err("run finished without an outcome"),
             };
             Ok(Change::Finished {
@@ -246,6 +274,16 @@ fn to_run_change(e: &ev::RunEvent) -> Result<Change<'_>, &'static str> {
             })
         }
         None => Err("run event without a body"),
+    }
+}
+
+fn to_control(c: &ev::RunControl) -> Result<Change<'static>, &'static str> {
+    let run_id = uuid(&c.run_id)?;
+    match &c.control {
+        Some(ev::run_control::Control::Cancelled(_)) => {
+            Ok(Change::Cancelled { run_id, at: time(c.occurred_at_ms).unwrap_or_else(Utc::now) })
+        }
+        None => Err("control message without a body"),
     }
 }
 

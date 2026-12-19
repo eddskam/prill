@@ -3,6 +3,7 @@
 //! pagination cursors.
 
 pub mod cursor;
+pub mod flags;
 pub mod id;
 pub mod progress;
 pub mod shutdown;

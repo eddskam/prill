@@ -14,6 +14,15 @@ service OrchestratorService {
   rpc CreateRun(CreateRunRequest) returns (Run);
   rpc GetRun(GetRunRequest) returns (RunDetail);
   rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
+  // Stops a run that hasn't finished. Returns at once (status CANCELLING);
+  // the run becomes CANCELLED once the cancellation has passed through the
+  // results stream. Cancelling twice is the same as once; a finished run
+  // can't be cancelled (FAILED_PRECONDITION).
+  rpc CancelRun(CancelRunRequest) returns (Run);
+  // Starts a new run of only the tasks that got no answer (errors, timeouts,
+  // dead-lettered) in a finished run, with the same pinned prompts, scorer
+  // and prices. The original run is left as it was.
+  rpc RerunErrors(RerunErrorsRequest) returns (Run);
 }
 
 enum RunStatus {
@@ -28,6 +37,10 @@ enum RunStatus {
   RUN_STATUS_COMPLETED = 4;
   // The run itself could not proceed, e.g. its dataset became unreadable.
   RUN_STATUS_FAILED = 5;
+  // Cancellation requested; results already on their way may still count.
+  RUN_STATUS_CANCELLING = 6;
+  // Stopped early. succeeded + failed + cancelled = total_tasks.
+  RUN_STATUS_CANCELLED = 7;
 }
 
 message CreateRunRequest {
@@ -61,6 +74,10 @@ message Run {
   // 0 while not yet set.
   int64 started_at_ms = 16;
   int64 finished_at_ms = 17;
+  // Tasks that never ran because the run was cancelled.
+  uint32 cancelled = 18;
+  // Set on a run created by RerunErrors: the run it re-ran.
+  string retry_of = 19;
 }
 
 message RunModel {
@@ -95,4 +112,14 @@ message ListRunsResponse {
   // Newest first.
   repeated Run runs = 1;
   string next_cursor = 2;
+}
+
+message CancelRunRequest {
+  prill.catalog.v1.Caller caller = 1;
+  string run_id = 2;
+}
+
+message RerunErrorsRequest {
+  prill.catalog.v1.Caller caller = 1;
+  string run_id = 2;
 }

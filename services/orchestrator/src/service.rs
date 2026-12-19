@@ -30,11 +30,18 @@ pub struct OrchestratorGrpc {
     catalog: CatalogServiceClient<Channel>,
     /// Wakes the expander as soon as a run is recorded.
     expand_wakeup: Arc<Notify>,
+    /// Wakes the outbox relay when there is something to send at once.
+    relay_wakeup: Arc<Notify>,
 }
 
 impl OrchestratorGrpc {
-    pub fn new(pool: PgPool, catalog: CatalogServiceClient<Channel>, expand_wakeup: Arc<Notify>) -> Self {
-        Self { pool, catalog, expand_wakeup }
+    pub fn new(
+        pool: PgPool,
+        catalog: CatalogServiceClient<Channel>,
+        expand_wakeup: Arc<Notify>,
+        relay_wakeup: Arc<Notify>,
+    ) -> Self {
+        Self { pool, catalog, expand_wakeup, relay_wakeup }
     }
 
     async fn create_run(&self, r: pb::CreateRunRequest) -> Result<pb::Run> {
@@ -150,8 +157,54 @@ impl OrchestratorGrpc {
         let per_model = if row.model_count > 0 { row.total_tasks / row.model_count } else { 0 };
         Ok(pb::RunDetail {
             run: Some(run_to_proto(&row)),
-            models: models.iter().map(|m| run_model_to_proto(m, per_model)).collect(),
+            models: models.iter().map(|m| run_model_to_proto(m, m.total.unwrap_or(per_model))).collect(),
         })
+    }
+
+    async fn cancel_run(&self, r: pb::CancelRunRequest) -> Result<pb::Run> {
+        let caller = Caller::from_proto(r.caller)?;
+        let run_id = id::parse_id("run_id", &r.run_id)?;
+        match repo::request_cancel(&self.pool, run_id, caller.owner_filter()).await? {
+            repo::CancelRequest::Requested(row) => {
+                tracing::info!(%run_id, "cancellation requested");
+                self.relay_wakeup.notify_one();
+                Ok(run_to_proto(&row))
+            }
+            repo::CancelRequest::AlreadyCancelled(row) => Ok(run_to_proto(&row)),
+            repo::CancelRequest::Finished(row) => Err(OrchError::FailedPrecondition(format!(
+                "the run has already {}; only unfinished runs can be cancelled",
+                row.status
+            ))),
+            repo::CancelRequest::NotFound => Err(OrchError::NotFound("run")),
+        }
+    }
+
+    async fn rerun_errors(&self, r: pb::RerunErrorsRequest) -> Result<pb::Run> {
+        let caller = Caller::from_proto(r.caller)?;
+        let run_id = id::parse_id("run_id", &r.run_id)?;
+        let original = repo::get_run(&self.pool, run_id, caller.owner_filter())
+            .await?
+            .ok_or(OrchError::NotFound("run"))?;
+        if !RunStatus::parse(&original.status).is_final() {
+            return Err(OrchError::FailedPrecondition(
+                "the run hasn't finished yet; re-run its errors once it has".into(),
+            ));
+        }
+        let errored = repo::errored_tasks(&self.pool, run_id).await?;
+        if errored.is_empty() {
+            return Err(OrchError::FailedPrecondition("the run has no errored tasks to re-run".into()));
+        }
+        // Models must still be enabled; the run keeps the original's prices.
+        let mut checked = HashSet::new();
+        for t in &errored {
+            if checked.insert(t.provider_model_id) {
+                self.runnable_model(t.provider_model_id).await?;
+            }
+        }
+        let row = repo::insert_rerun(&self.pool, id::new_id(), caller.user_id, &original, &errored).await?;
+        tracing::info!(run_id = %row.id, retry_of = %run_id, tasks = errored.len(), "re-run created");
+        self.relay_wakeup.notify_one();
+        Ok(run_to_proto(&row))
     }
 
     async fn list_runs(&self, r: pb::ListRunsRequest) -> Result<pb::ListRunsResponse> {
@@ -223,6 +276,8 @@ pub fn run_to_proto(r: &RunRow) -> pb::Run {
         created_at_ms: ms(r.created_at),
         started_at_ms: r.started_at.map(ms).unwrap_or(0),
         finished_at_ms: r.finished_at.map(ms).unwrap_or(0),
+        cancelled: count(r.cancelled),
+        retry_of: r.retry_of.map(|id| id.to_string()).unwrap_or_default(),
     }
 }
 
@@ -259,6 +314,20 @@ impl OrchestratorService for OrchestratorGrpc {
         req: Request<pb::ListRunsRequest>,
     ) -> std::result::Result<Response<pb::ListRunsResponse>, Status> {
         Ok(Response::new(OrchestratorGrpc::list_runs(self, req.into_inner()).await?))
+    }
+
+    async fn cancel_run(
+        &self,
+        req: Request<pb::CancelRunRequest>,
+    ) -> std::result::Result<Response<pb::Run>, Status> {
+        Ok(Response::new(OrchestratorGrpc::cancel_run(self, req.into_inner()).await?))
+    }
+
+    async fn rerun_errors(
+        &self,
+        req: Request<pb::RerunErrorsRequest>,
+    ) -> std::result::Result<Response<pb::Run>, Status> {
+        Ok(Response::new(OrchestratorGrpc::rerun_errors(self, req.into_inner()).await?))
     }
 }
 

@@ -98,6 +98,9 @@ fn started(run: Uuid, owner: &cat::Caller, total: u32, models: &[(Uuid, &str, u6
                     display_name: name.to_uppercase(),
                     price_in_micros_per_mtok: *price_in,
                     price_out_micros_per_mtok: *price_out,
+                    // 0: split total_tasks evenly, as events from before
+                    // per-model totals did.
+                    total_tasks: 0,
                 })
                 .collect(),
             created_at_ms: 1,
@@ -313,4 +316,78 @@ async fn progress_is_published_as_coalesced_snapshots() {
     assert!(done.windows(2).all(|w| w[0] <= w[1]), "counts only go up: {done:?}");
 
     s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancellation_marker_closes_the_run_at_its_place_in_the_stream() {
+    let stack = Stack::start().await;
+    let owner = member();
+    let (run, model) = (Uuid::now_v7(), Uuid::now_v7());
+    let mut start = started(run, &owner, 10, &[(model, "mock-a", 0, 0)]);
+    // A re-run's models carry their own totals.
+    if let Some(ev::run_event::Event::Started(s)) = &mut start.event {
+        s.models[0].total_tasks = 10;
+    }
+    stack.run_event(&start).await;
+    for i in 0..3 {
+        stack.result(&scored(run, model, i, true, 50)).await;
+    }
+
+    // The Orchestrator announces the cancellation on eval.runs too, and that
+    // can arrive first. On its own it doesn't close the run: results ahead
+    // of the marker on eval.results must still count.
+    let announced = ev::RunEvent {
+        run_id: run.to_string(),
+        occurred_at_ms: 3,
+        event: Some(ev::run_event::Event::Finished(ev::RunFinished {
+            outcome: ev::RunOutcome::Cancelled as i32,
+            failure_reason: String::new(),
+            total_tasks: 10,
+        })),
+    };
+    stack.run_event(&announced).await;
+    stack.result(&errored(run, model, 3)).await;
+    let p = eventually(Duration::from_secs(20), "four results", || async {
+        let p = stack.progress(&owner, run).await.ok()?;
+        (p.counts.unwrap().done == 4).then_some(p)
+    })
+    .await;
+    assert_eq!(p.state, pb::RunState::Running as i32, "not closed until the marker is read");
+
+    // The marker, then a result that lost the race: it doesn't count.
+    let marker = ev::RunControl {
+        run_id: run.to_string(),
+        occurred_at_ms: 4,
+        control: Some(ev::run_control::Control::Cancelled(ev::RunCancelled {})),
+    };
+    stack
+        .send(prill_messaging::RESULTS_TOPIC, &run.to_string(), prill_messaging::RUN_CONTROL_TYPE, &marker)
+        .await;
+    stack.result(&scored(run, model, 4, true, 50)).await;
+    // A replayed marker changes nothing.
+    stack
+        .send(prill_messaging::RESULTS_TOPIC, &run.to_string(), prill_messaging::RUN_CONTROL_TYPE, &marker)
+        .await;
+    // Something after it, so we know the late result was read.
+    let other = Uuid::now_v7();
+    stack.run_event(&started(other, &owner, 1, &[(model, "mock-a", 0, 0)])).await;
+    stack.result(&scored(other, model, 0, true, 50)).await;
+    eventually(Duration::from_secs(20), "the later run's result", || async {
+        let p = stack.progress(&owner, other).await.ok()?;
+        (p.counts.unwrap().done == 1).then_some(())
+    })
+    .await;
+
+    let p = stack.progress(&owner, run).await.unwrap();
+    assert_eq!(p.state, pb::RunState::Cancelled as i32);
+    let c = p.counts.unwrap();
+    assert_eq!(
+        (c.total, c.done, c.passed, c.errored),
+        (10, 4, 3, 1),
+        "the result after the marker didn't count"
+    );
+    assert_eq!(p.models[0].counts.unwrap().total, 10);
+    assert_eq!(p.eta_ms, None);
+
+    stack.stop().await;
 }

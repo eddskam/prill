@@ -25,12 +25,24 @@ pub const TASKS_TOPIC: &str = "eval.tasks";
 pub const RESULTS_TOPIC: &str = "eval.results";
 /// Topic carrying `RunEvent`s (run lifecycle), keyed by run id.
 pub const RUNS_TOPIC: &str = "eval.runs";
+/// Topic carrying `TaskClaim`s (worker leases), keyed by task id.
+pub const LEASES_TOPIC: &str = "eval.leases";
+/// Dead-letter topic: `EvalTask`s the Orchestrator gave up on, keyed by task
+/// id, with the reason in the `prill-dlq-reason` header.
+pub const DLQ_TOPIC: &str = "eval.dlq";
 /// Partitions per topic: the ceiling on how many workers share the load.
 pub const DEFAULT_PARTITIONS: i32 = 12;
 
 pub const EVAL_TASK_TYPE: &str = "prill.events.v1.EvalTask";
 pub const EVAL_RESULT_TYPE: &str = "prill.events.v1.EvalResult";
 pub const RUN_EVENT_TYPE: &str = "prill.events.v1.RunEvent";
+pub const RUN_CONTROL_TYPE: &str = "prill.events.v1.RunControl";
+pub const TASK_CLAIM_TYPE: &str = "prill.events.v1.TaskClaim";
+
+/// Header on dead-lettered tasks: why the Orchestrator gave up.
+pub const DLQ_REASON_HEADER: &str = "prill-dlq-reason";
+/// Header on dead-lettered tasks: how many attempts were made.
+pub const DLQ_ATTEMPTS_HEADER: &str = "prill-dlq-attempts";
 
 const TYPE_HEADER: &str = "ce-type";
 const VERSION_HEADER: &str = "ce-specversion";
@@ -42,11 +54,19 @@ pub struct Topics {
     pub tasks: String,
     pub results: String,
     pub runs: String,
+    pub leases: String,
+    pub dlq: String,
 }
 
 impl Default for Topics {
     fn default() -> Self {
-        Topics { tasks: TASKS_TOPIC.into(), results: RESULTS_TOPIC.into(), runs: RUNS_TOPIC.into() }
+        Topics {
+            tasks: TASKS_TOPIC.into(),
+            results: RESULTS_TOPIC.into(),
+            runs: RUNS_TOPIC.into(),
+            leases: LEASES_TOPIC.into(),
+            dlq: DLQ_TOPIC.into(),
+        }
     }
 }
 
@@ -139,10 +159,25 @@ pub fn publish<M: prost::Message>(
     event_type: &'static str,
     event: &M,
 ) -> Result<DeliveryFuture> {
+    publish_with_headers(producer, topic, key, event_type, event, &[])
+}
+
+/// [`publish`], with extra headers (e.g. a dead-letter reason).
+pub fn publish_with_headers<M: prost::Message>(
+    producer: &FutureProducer,
+    topic: &str,
+    key: &str,
+    event_type: &'static str,
+    event: &M,
+    extra: &[(&str, &str)],
+) -> Result<DeliveryFuture> {
     let payload = event.encode_to_vec();
-    let headers = OwnedHeaders::new()
+    let mut headers = OwnedHeaders::new()
         .insert(Header { key: TYPE_HEADER, value: Some(event_type) })
         .insert(Header { key: VERSION_HEADER, value: Some(SCHEMA_VERSION) });
+    for (key, value) in extra {
+        headers = headers.insert(Header { key, value: Some(*value) });
+    }
     let record = FutureRecord::to(topic).key(key).payload(&payload).headers(headers);
     producer.send_result(record).map_err(|(e, _)| Error::Kafka(e))
 }
@@ -156,16 +191,24 @@ pub async fn delivered(fut: DeliveryFuture) -> Result<()> {
     }
 }
 
+/// A header's value, if the message has it.
+pub fn header(msg: &BorrowedMessage<'_>, name: &str) -> Option<String> {
+    msg.headers().and_then(|h| {
+        h.iter()
+            .find(|x| x.key == name)
+            .and_then(|x| x.value)
+            .map(|v| String::from_utf8_lossy(v).into_owned())
+    })
+}
+
+/// The message's `ce-type`, for topics that carry more than one type.
+pub fn event_type(msg: &BorrowedMessage<'_>) -> Option<String> {
+    header(msg, TYPE_HEADER)
+}
+
 /// Decodes a message, checking its type and schema version headers first.
 pub fn decode<M: prost::Message + Default>(msg: &BorrowedMessage<'_>, expected: &'static str) -> Result<M> {
-    let header = |name: &str| {
-        msg.headers().and_then(|h| {
-            h.iter()
-                .find(|x| x.key == name)
-                .and_then(|x| x.value)
-                .map(|v| String::from_utf8_lossy(v).into_owned())
-        })
-    };
+    let header = |name: &str| header(msg, name);
     let found = header(TYPE_HEADER);
     if found.as_deref() != Some(expected) {
         return Err(Error::WrongType { expected, found });

@@ -3,6 +3,12 @@
 //! (`eval.runs`) from the `run_events` outbox, ahead of each task batch, so a
 //! run's `RunStarted` normally reaches consumers before its results do.
 //!
+//! Two kinds of row take a different route. A task the lease sweeper gave up
+//! on goes to the dead-letter topic, together with a stand-in failure result
+//! on `eval.results`. A `cancel` event becomes a `RunControl` marker on
+//! `eval.results`, in the run's own partition, so that every consumer stops
+//! counting the run's results at the same point.
+//!
 //! A batch is claimed with `FOR UPDATE SKIP LOCKED` and stays locked while
 //! it is published, so a second relay never sends the same batch. A crash
 //! after Kafka acknowledged a task but before it was marked queued means the
@@ -12,21 +18,28 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use prill_messaging::rdkafka::producer::FutureProducer;
+use prill_messaging::rdkafka::producer::{DeliveryFuture, FutureProducer};
 use prill_proto::events::v1 as ev;
 use sqlx::PgPool;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::flags::CancelFlags;
 use crate::model;
 use crate::repo::{self, OutboxRow, RunEventRow};
+
+/// `worker_id` on the results the Orchestrator writes itself.
+pub const ORCHESTRATOR_WORKER_ID: &str = "orchestrator";
 
 pub struct Relay {
     pub pool: PgPool,
     pub producer: FutureProducer,
     pub topic: String,
     pub runs_topic: String,
+    pub results_topic: String,
+    pub dlq_topic: String,
+    pub flags: Arc<CancelFlags>,
     pub batch: i64,
     pub poll_interval: Duration,
     pub wakeup: Arc<Notify>,
@@ -63,21 +76,17 @@ impl Relay {
 
         let mut in_flight = Vec::with_capacity(rows.len());
         for row in &rows {
-            let event = to_event(row);
-            match prill_messaging::publish(
-                &self.producer,
-                &self.topic,
-                &row.id.to_string(),
-                prill_messaging::EVAL_TASK_TYPE,
-                &event,
-            ) {
-                Ok(delivery) => in_flight.push((row.id, delivery)),
+            match self.send(row) {
+                Ok(deliveries) => in_flight.push((row.id, deliveries)),
                 Err(e) => tracing::warn!(task_id = %row.id, error = %e, "could not enqueue task"),
             }
         }
-        let outcomes = futures::future::join_all(
-            in_flight.into_iter().map(|(id, d)| async move { (id, prill_messaging::delivered(d).await) }),
-        )
+        // A row counts as sent only once every message for it is acknowledged.
+        let outcomes = futures::future::join_all(in_flight.into_iter().map(|(id, deliveries)| async move {
+            let acks =
+                futures::future::join_all(deliveries.into_iter().map(prill_messaging::delivered)).await;
+            (id, acks.into_iter().collect::<Result<(), _>>())
+        }))
         .await;
 
         let mut acked: Vec<Uuid> = Vec::with_capacity(outcomes.len());
@@ -94,6 +103,71 @@ impl Relay {
         }
         Ok(acked.len())
     }
+
+    /// Enqueues the messages for one outbox row: the task itself, or, for a
+    /// task given up on, its dead letter and a stand-in failure result.
+    fn send(&self, row: &OutboxRow) -> prill_messaging::Result<Vec<DeliveryFuture>> {
+        let task = to_event(row);
+        let key = row.id.to_string();
+        let Some(reason) = &row.dead_letter_reason else {
+            let d = prill_messaging::publish(
+                &self.producer,
+                &self.topic,
+                &key,
+                prill_messaging::EVAL_TASK_TYPE,
+                &task,
+            )?;
+            return Ok(vec![d]);
+        };
+        tracing::warn!(task_id = %row.id, run_id = %row.run_id, attempts = row.attempt, %reason, "dead-lettering task");
+        let attempts = row.attempt.to_string();
+        let letter = prill_messaging::publish_with_headers(
+            &self.producer,
+            &self.dlq_topic,
+            &key,
+            prill_messaging::EVAL_TASK_TYPE,
+            &task,
+            &[
+                (prill_messaging::DLQ_REASON_HEADER, reason),
+                (prill_messaging::DLQ_ATTEMPTS_HEADER, &attempts),
+            ],
+        )?;
+        let result = dead_letter_result(&task, reason);
+        let stand_in = prill_messaging::publish(
+            &self.producer,
+            &self.results_topic,
+            &task.run_id,
+            prill_messaging::EVAL_RESULT_TYPE,
+            &result,
+        )?;
+        Ok(vec![letter, stand_in])
+    }
+}
+
+/// The failure result the Orchestrator writes for a task it gave up on.
+/// It travels on `eval.results` like any other result, so it is counted
+/// only if no real result got there first, by the Orchestrator and the
+/// Results service alike.
+pub fn dead_letter_result(task: &ev::EvalTask, reason: &str) -> ev::EvalResult {
+    let now = chrono::Utc::now().timestamp_millis();
+    ev::EvalResult {
+        task_id: task.task_id.clone(),
+        run_id: task.run_id.clone(),
+        attempt: task.attempt,
+        provider_model_id: task.model.as_ref().map(|m| m.provider_model_id.clone()).unwrap_or_default(),
+        sample_id: task.sample_id.clone(),
+        worker_id: ORCHESTRATOR_WORKER_ID.into(),
+        started_at_ms: now,
+        finished_at_ms: now,
+        outcome: Some(ev::eval_result::Outcome::Failure(ev::TaskFailure {
+            kind: ev::FailureKind::DeadLettered as i32,
+            message: reason.to_owned(),
+            provider_calls: 0,
+        })),
+        prompt: task.prompt.clone(),
+        expected: task.expected.clone(),
+        sample_ordinal: task.sample_ordinal,
+    }
 }
 
 impl Relay {
@@ -107,18 +181,34 @@ impl Relay {
         }
         let mut in_flight = Vec::with_capacity(rows.len());
         for row in &rows {
-            let Some(event) = run_event(&mut tx, row).await? else {
+            let Some(outgoing) = run_event(&mut tx, row).await? else {
                 tracing::warn!(run_id = %row.run_id, kind = %row.kind, "run event has nothing to describe; dropping");
                 in_flight.push((row.id, None));
                 continue;
             };
-            match prill_messaging::publish(
-                &self.producer,
-                &self.runs_topic,
-                &row.run_id.to_string(),
-                prill_messaging::RUN_EVENT_TYPE,
-                &event,
-            ) {
+            let key = row.run_id.to_string();
+            let sent = match &outgoing {
+                Outgoing::Lifecycle(event) => prill_messaging::publish(
+                    &self.producer,
+                    &self.runs_topic,
+                    &key,
+                    prill_messaging::RUN_EVENT_TYPE,
+                    event,
+                ),
+                Outgoing::Control(control) => {
+                    // Workers stop picking up the run's tasks; the marker
+                    // below is what actually closes the run.
+                    self.flags.set_cancelled(row.run_id).await;
+                    prill_messaging::publish(
+                        &self.producer,
+                        &self.results_topic,
+                        &key,
+                        prill_messaging::RUN_CONTROL_TYPE,
+                        control,
+                    )
+                }
+            };
+            match sent {
                 Ok(delivery) => in_flight.push((row.id, Some(delivery))),
                 Err(e) => tracing::warn!(run_id = %row.run_id, error = %e, "could not enqueue run event"),
             }
@@ -144,19 +234,34 @@ impl Relay {
     }
 }
 
+enum Outgoing {
+    /// For `eval.runs`.
+    Lifecycle(ev::RunEvent),
+    /// For `eval.results`, in-band with the run's results.
+    Control(ev::RunControl),
+}
+
 /// Builds a run event from the run's rows. Everything read is fixed by the
 /// time the event exists (models and prices at creation; outcome at the end).
 async fn run_event(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     row: &RunEventRow,
-) -> sqlx::Result<Option<ev::RunEvent>> {
+) -> sqlx::Result<Option<Outgoing>> {
     let Some(run) = repo::get_run(&mut **tx, row.run_id, None).await? else {
         return Ok(None);
     };
     let total_tasks = u32::try_from(run.total_tasks).unwrap_or(0);
+    if row.kind == "cancel" {
+        return Ok(Some(Outgoing::Control(ev::RunControl {
+            run_id: run.id.to_string(),
+            occurred_at_ms: row.created_at.timestamp_millis(),
+            control: Some(ev::run_control::Control::Cancelled(ev::RunCancelled {})),
+        })));
+    }
     let event = match row.kind.as_str() {
         "started" => {
             let models = repo::run_model_info(&mut **tx, run.id).await?;
+            let per_model = if run.model_count > 0 { run.total_tasks / run.model_count } else { 0 };
             ev::run_event::Event::Started(ev::RunStarted {
                 owner_id: run.owner_id.to_string(),
                 eval_id: run.eval_id.to_string(),
@@ -173,6 +278,7 @@ async fn run_event(
                         display_name: m.display_name,
                         price_in_micros_per_mtok: u64::try_from(m.price_in_micros_per_mtok).unwrap_or(0),
                         price_out_micros_per_mtok: u64::try_from(m.price_out_micros_per_mtok).unwrap_or(0),
+                        total_tasks: u32::try_from(m.total.unwrap_or(per_model)).unwrap_or(0),
                     })
                     .collect(),
                 created_at_ms: run.created_at.timestamp_millis(),
@@ -182,6 +288,7 @@ async fn run_event(
             let outcome = match run.status.as_str() {
                 "completed" => ev::RunOutcome::Completed,
                 "failed" => ev::RunOutcome::Failed,
+                "cancelled" => ev::RunOutcome::Cancelled,
                 _ => return Ok(None),
             };
             ev::run_event::Event::Finished(ev::RunFinished {
@@ -192,11 +299,11 @@ async fn run_event(
         }
         _ => return Ok(None),
     };
-    Ok(Some(ev::RunEvent {
+    Ok(Some(Outgoing::Lifecycle(ev::RunEvent {
         run_id: run.id.to_string(),
         occurred_at_ms: row.created_at.timestamp_millis(),
         event: Some(event),
-    }))
+    })))
 }
 
 pub fn to_event(row: &OutboxRow) -> ev::EvalTask {

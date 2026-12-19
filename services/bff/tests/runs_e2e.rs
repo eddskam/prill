@@ -85,6 +85,8 @@ async fn a_run_is_watched_live_and_its_results_read_back() {
         min_latency: Duration::from_millis(20),
         max_latency: Duration::from_millis(60),
         error_rate: 0.0,
+        // For the cancellation at the end: a run that can't finish.
+        hang_marker: Some("[hang]".into()),
     };
     tokio::spawn(async move { axum::serve(l, mock_llm::router(behaviour)).await.unwrap() });
 
@@ -95,6 +97,7 @@ async fn a_run_is_watched_live_and_its_results_read_back() {
     let mut settings = orchestrator::config::Settings::new(&catalog.url, &kafka.brokers);
     settings.poll_interval = Duration::from_millis(200);
     settings.expand_page = 4;
+    settings.redis_url = Some(redis.url.clone());
     let orch = tokio::spawn(orchestrator::server::run(l, pool, settings, shutdown.clone()));
 
     // Results.
@@ -230,6 +233,9 @@ async fn a_run_is_watched_live_and_its_results_read_back() {
         .map(|_| {
             let mut s = worker::config::Settings::new(&kafka.brokers, format!("http://{mock_addr}"));
             s.concurrency = 2;
+            s.redis_url = Some(redis.url.clone());
+            s.provider_timeout = Duration::from_secs(2);
+            s.provider_max_attempts = 1;
             tokio::spawn(worker::worker::run(s, shutdown.clone()))
         })
         .collect();
@@ -331,6 +337,63 @@ async fn a_run_is_watched_live_and_its_results_read_back() {
     let ready: Value =
         http.get(format!("http://{bff_addr}/readyz")).send().await.unwrap().json().await.unwrap();
     assert_eq!(ready, json!({"status": "ok", "catalog": true, "orchestrator": true, "results": true}));
+
+    // A finished run can't be cancelled, and with no errors there's
+    // nothing to re-run.
+    for action in ["cancel", "rerun-errors"] {
+        let res = http.post(api(&format!("/runs/{run_id}/{action}"))).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{action}");
+        let res = stranger.post(api(&format!("/runs/{run_id}/{action}"))).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{action} by a stranger");
+    }
+
+    // Cancelling: a run whose every model call hangs.
+    let stuck_eval: Value = http
+        .post(api("/evals"))
+        .json(&json!({
+            "name": "stuck",
+            "dataset_version_id": dv["id"],
+            "prompt_template": "Q: {{input}} [hang]",
+            "scorer": {"type": "exact_match", "config": {}},
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let stuck: Value = http
+        .post(api("/runs"))
+        .json(&json!({"eval_id": stuck_eval["eval_id"], "model_ids": [free.id]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let stuck_id = stuck["id"].as_str().unwrap().to_owned();
+    let watcher = EventStream::open(&http, &api(&format!("/runs/{stuck_id}/events"))).await;
+    eventually(Duration::from_secs(20), "the stuck run to be running", || {
+        let (http, url) = (http.clone(), api(&format!("/runs/{stuck_id}")));
+        async move {
+            let d: Value = http.get(url).send().await.ok()?.json().await.ok()?;
+            (d["status"] == "running").then_some(())
+        }
+    })
+    .await;
+    let res = http.post(api(&format!("/runs/{stuck_id}/cancel"))).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let cancelling: Value = res.json().await.unwrap();
+    assert!(["cancelling", "cancelled"].contains(&cancelling["status"].as_str().unwrap()), "{cancelling}");
+    let events = watcher.rest().await;
+    assert_eq!(events.last().unwrap(), &("end".to_owned(), json!({"state": "cancelled"})));
+    let detail: Value =
+        http.get(api(&format!("/runs/{stuck_id}"))).send().await.unwrap().json().await.unwrap();
+    assert_eq!(detail["status"], "cancelled");
+    assert_eq!((detail["succeeded"].as_u64(), detail["cancelled"].as_u64()), (Some(0), Some(10)));
+    // Cancelled tasks aren't errors: nothing to re-run.
+    let res = http.post(api(&format!("/runs/{stuck_id}/rerun-errors"))).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
 
     shutdown.cancel();
     orch.await.unwrap().unwrap();

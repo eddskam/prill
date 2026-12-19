@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { formatDuration, formatMs, niceTicks, formatPercent, formatPrice, formatUsd } from "./format";
+import {
+  errorKindLabel,
+  formatDuration,
+  formatMs,
+  niceTicks,
+  formatPercent,
+  formatPrice,
+  formatUsd,
+} from "./format";
 
 describe("formatting", () => {
   it("shows money from integer micro-dollars", () => {
@@ -32,5 +40,10 @@ describe("niceTicks", () => {
     expect(niceTicks(1234)).toEqual([0, 500, 1000, 1500]);
     expect(niceTicks(48)).toEqual([0, 20, 40, 60]);
     expect(niceTicks(0)).toEqual([0]);
+  });
+
+  it("names error kinds for people", () => {
+    expect(errorKindLabel("rate_limited")).toBe("rate limited");
+    expect(errorKindLabel("dead_lettered")).toBe("gave up after 3 attempts");
   });
 });
