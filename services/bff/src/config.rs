@@ -49,4 +49,16 @@ pub struct Config {
     /// Upper bound for any single request, uploads included.
     #[arg(long, env = "BFF_REQUEST_TIMEOUT_SECS", default_value_t = 60)]
     pub request_timeout_secs: u64,
+
+    /// Other origins allowed to call the API: the desktop app's (Tauri
+    /// serves it from `tauri://localhost` on macOS, `http://tauri.localhost`
+    /// on Windows). They authenticate with a bearer token; cookies are never
+    /// accepted cross-origin. Empty: same origin only.
+    #[arg(
+        long,
+        env = "BFF_CORS_ORIGINS",
+        value_delimiter = ',',
+        default_value = "tauri://localhost,http://tauri.localhost,https://tauri.localhost"
+    )]
+    pub cors_origins: Vec<String>,
 }

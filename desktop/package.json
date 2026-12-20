@@ -1,0 +1,17 @@
+{
+  "name": "prill-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Prill's desktop app: the web app in a native window (Tauri 2)",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "npm --prefix ../web run build && tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

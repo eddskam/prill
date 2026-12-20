@@ -1,9 +1,11 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
-import { API_BASE } from "@/api/client";
+import { apiUrl, authHeaders } from "@/api/client";
 import { keys } from "@/api/queries";
 import type { RunProgress } from "@/api/types";
+import { isDesktop } from "@/lib/desktop";
+import { FetchEventSource } from "@/lib/fetchEventSource";
 
 export type Connection = "connecting" | "live" | "reconnecting" | "ended" | "failed";
 
@@ -27,7 +29,9 @@ export function useRunProgress(runId: string) {
   const [connection, setConnection] = useState<Connection>("connecting");
 
   useEffect(() => {
-    const es = new EventSource(`${API_BASE}/runs/${runId}/events`);
+    const url = apiUrl(`/runs/${runId}/events`);
+    // The desktop app must send its token, which `EventSource` can't.
+    const es = isDesktop ? new FetchEventSource(url, authHeaders()) : new EventSource(url);
     es.addEventListener("progress", (e) => {
       const next = JSON.parse((e as MessageEvent<string>).data) as RunProgress;
       qc.setQueryData<RunProgress>(keys.progress(runId), (seen) => (supersedes(next, seen) ? next : seen));

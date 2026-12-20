@@ -121,6 +121,7 @@ async fn a_run_is_watched_live_and_its_results_read_back() {
         cookie_secure: false,
         max_upload_bytes: 1024 * 1024,
         request_timeout_secs: 30,
+        cors_origins: vec!["tauri://localhost".into()],
         web_dir: None,
     };
     let app = bff::app::router(bff::app::state(&cfg).unwrap(), Duration::from_secs(30), None);

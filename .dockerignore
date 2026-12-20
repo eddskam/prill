@@ -15,3 +15,4 @@ docs/
 # The image's own toolchain builds it; the file would make rustup fetch
 # rustfmt and clippy inside the build.
 rust-toolchain.toml
+desktop/

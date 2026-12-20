@@ -10,7 +10,7 @@
 # `~/prill/scripts/prod-init.sh <domain>` (see the README's Self-host).
 set -euo pipefail
 [[ $# -eq 2 ]] || { echo "usage: $0 <user@host> <version>" >&2; exit 2; }
-target=$1 version=$2
+target=$1 version=${2#v}   # a tag (v1.2.3) names the image 1.2.3
 cd "$(dirname "$0")/.."
 
 echo "== copying the production files to $target:~/prill"

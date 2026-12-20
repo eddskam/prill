@@ -1,0 +1,84 @@
+# A version tag (v1.2.3, or v1.2.3-rc.1 for a pre-release) becomes a
+# release:
+#
+#   1. multi-arch images on GHCR (the images workflow)
+#   2. the desktop app for macOS and Windows (the desktop workflow)
+#   3. a GitHub Release with the installers, a self-hosting bundle and
+#      checksums
+#   4. a deploy of the new version to production (not for pre-releases;
+#      skipped until the production environment has its SSH secrets)
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  images:
+    uses: ./.github/workflows/images.yml
+    permissions:
+      contents: read
+      packages: write
+
+  desktop:
+    uses: ./.github/workflows/desktop.yml
+    with:
+      version: ${{ github.ref_name }}
+
+  release:
+    name: GitHub Release
+    needs: [images, desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: dist
+      - name: Self-hosting bundle and checksums
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          tar -czf "dist/prill-deploy-$TAG.tar.gz" deploy/prod deploy/grafana scripts/prod-init.sh scripts/deploy.sh
+          cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          v=${TAG#v}
+          cat > notes.md <<NOTES
+          ## Install
+
+          **Desktop app.** Download the \`.dmg\` (macOS 11+, Apple Silicon and Intel) or the \`.msi\` (Windows 10+). The apps aren't signed by a paid certificate, so the first launch needs one extra step:
+          - macOS: open the app once, then **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged", run \`xattr -cr /Applications/Prill.app\`.
+          - Windows: on the SmartScreen prompt, **More info → Run anyway**.
+
+          On first launch, give the app your Prill server's address.
+
+          **Server.** Images: \`ghcr.io/eddskam/prill-{bff,catalog,orchestrator,results,worker,mock-llm}:$v\` (amd64 and arm64). To run your own, unpack \`prill-deploy-$TAG.tar.gz\` on a machine with Docker and follow [Self-host](https://github.com/${{ github.repository }}#self-host).
+
+          Check downloads against \`SHA256SUMS\`.
+          NOTES
+          prerelease=()
+          [[ $v == *-* ]] && prerelease=(--prerelease)
+          gh release create "$TAG" dist/* --title "Prill $v" --notes-file notes.md --generate-notes "${prerelease[@]}"
+
+  deploy:
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') }}
+    uses: ./.github/workflows/deploy.yml
+    with:
+      version: ${{ github.ref_name }}
+    secrets: inherit

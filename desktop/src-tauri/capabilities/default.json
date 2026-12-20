@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window: Tauri's core defaults. The app's own token commands are always available to it.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
