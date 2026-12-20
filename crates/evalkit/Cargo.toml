@@ -20,3 +20,8 @@ uuid = { version = "1.29.3", features = ["serde"] }
 
 [dev-dependencies]
 uuid = { version = "1.29.3", features = ["v7"] }
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "evalkit"
+harness = false
