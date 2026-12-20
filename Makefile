@@ -10,7 +10,7 @@ RESULTS_DB ?= postgres://results:results_dev@localhost:15432/results
 export
 
 .DEFAULT_GOAL := help
-.PHONY: help setup up down nuke ps logs migrate sqlx-prepare sqlx-check build test coverage deny lint fmt fmt-check dev run-catalog run-orchestrator run-worker run-results run-mock-llm run-bff smoke chaos bench bench-micro web-install web-dev web-test web-lint web-build web-types e2e images
+.PHONY: help setup up down nuke ps logs migrate sqlx-prepare sqlx-check build test coverage deny lint fmt fmt-check dev run-catalog run-orchestrator run-worker run-results run-mock-llm run-bff smoke chaos bench bench-micro demo-gif web-install web-dev web-test web-lint web-build web-types e2e images
 
 help: ## List commands
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' Makefile | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -115,6 +115,9 @@ bench: ## Throughput, live-progress lag and read API latency on release builds (
 
 bench-micro: ## Criterion micro-benchmarks: prompt rendering and scorers
 	cargo bench -p prill-evalkit --bench evalkit
+
+demo-gif: ## Record docs/media/demo.gif with Playwright and ffmpeg (needs `make dev` running)
+	./scripts/demo-gif.sh
 
 web/node_modules: web/package-lock.json
 	cd web && npm ci --no-audit --no-fund
