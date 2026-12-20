@@ -566,3 +566,59 @@ async fn two_runs_compare_sample_by_sample() {
 
     s.stop().await;
 }
+
+/// Results are recorded in batches. Within one batch, as across batches, a
+/// task's first result wins; results of a closed run are ignored; counters
+/// add up the whole batch.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_records_each_task_once_and_skips_closed_runs() {
+    let pg = TestPostgres::start().await;
+    let pool = results::server::connect(&pg.create_database("results").await, 5).await.unwrap();
+    results::server::MIGRATOR.run(&pool).await.unwrap();
+    let (open, closed, model) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    results::repo::apply_run_cancelled(&pool, closed, chrono::Utc::now()).await.unwrap();
+
+    let result = |run: Uuid, task: Uuid, outcome: &'static str, score: f64| results::repo::NewResult {
+        task_id: task,
+        run_id: run,
+        provider_model_id: model,
+        sample_id: task,
+        sample_ordinal: 0,
+        attempt: 1,
+        worker_id: "w",
+        prompt: "p",
+        expected: Some("e"),
+        outcome,
+        output: Some("o"),
+        score: Some(score),
+        score_detail: "",
+        latency_ms: Some(10),
+        input_tokens: 3,
+        output_tokens: 2,
+        provider_calls: 1,
+        judge_input_tokens: 0,
+        judge_output_tokens: 0,
+        error_kind: None,
+        error_message: None,
+        finished_at: Some(chrono::Utc::now()),
+    };
+    let (a, b, c) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let batch = [
+        result(open, a, "passed", 1.0),
+        result(open, a, "failed", 0.0),   // the same task again: ignored
+        result(closed, c, "passed", 1.0), // its run is closed: ignored
+        result(open, b, "failed", 0.0),
+    ];
+    let recorded = results::repo::record_results(&pool, &batch).await.unwrap();
+    let kept: Vec<bool> = recorded.iter().map(Option::is_some).collect();
+    assert_eq!(kept, [true, false, false, true]);
+    let again = results::repo::record_results(&pool, &batch[..1]).await.unwrap();
+    assert!(again[0].is_none(), "a redelivered result changes nothing");
+
+    let models = results::repo::run_models(&pool, open).await.unwrap();
+    assert_eq!(models.len(), 1);
+    let m = &models[0];
+    assert_eq!((m.passed, m.failed, m.errored, m.score_sum, m.input_tokens), (1, 1, 0, 1.0, 6));
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM task_results").fetch_one(&pool).await.unwrap();
+    assert_eq!(stored, 2);
+}

@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE runs AS r SET\n             succeeded = r.succeeded + d.ok,\n             failed = r.failed + d.bad,\n             status = CASE WHEN r.status = 'running' AND r.succeeded + r.failed + d.ok + d.bad >= r.total_tasks\n                           THEN 'completed' ELSE r.status END,\n             finished_at = CASE WHEN r.status = 'running' AND r.succeeded + r.failed + d.ok + d.bad >= r.total_tasks\n                                THEN now() ELSE r.finished_at END,\n             updated_at = now()\n           FROM unnest($1::uuid[], $2::int4[], $3::int4[]) AS d(id, ok, bad)\n           WHERE r.id = d.id\n           RETURNING r.id, r.status",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Int4Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "f2d372781c6ff76766fd93f2b4a94298ba70c0d7059c8c7633d4f8c57402750d"
+}

@@ -1,6 +1,6 @@
 # 6. Results, aggregates and live progress
 
-**Status:** Accepted (Day 5)
+**Status:** Accepted (Day 5); results recorded in batches since Day 14 (below)
 
 ## Context
 Users need two views of a run: live progress while it runs (done, failed,
@@ -93,3 +93,54 @@ empty summary or a pending snapshot instead of 404.
 - **One Redis subscription per browser:** connections grow with viewers.
 - **Approximate percentiles from day one:** not needed at our sizes, and
   exact numbers are easier to trust when comparing models.
+
+## Update (Day 14): results are recorded in batches
+
+**What the benchmark found.** `make bench` (20,000-task runs on the
+instant mock, Apple M1) showed the pipeline topping out at about 450
+tasks/s, and getting *slower* with more Workers: 453 tasks/s with one,
+320 with four. Live progress fell 7–11 s behind. Both result consumers
+(the Orchestrator's and this service's) handled one message per database
+transaction, and every one of those transactions updated the same two
+counter rows for the run, so they serialised on those rows, and more
+Workers only added contention. Results queued in Kafka behind them.
+
+**Decision.** Each consumer takes a batch: one message, then whatever else
+arrives within 10 ms, up to 500 (`prill_messaging::recv_batch`). In one
+transaction it then:
+- inserts the results with a single multi-row `INSERT ... SELECT unnest(...)
+  ON CONFLICT DO NOTHING` (the Orchestrator: one `UPDATE ... FROM unnest`
+  on the tasks still pending or queued); a task's first result wins, within
+  the batch as before across batches;
+- updates the counters once per run and model, adding up the batch;
+- locks rows in id order, so two writers can't deadlock.
+
+Offsets are stored only after the commit, so a crash replays the batch,
+which is harmless for the same reasons a single replayed result is.
+
+**Ordering is kept.** A batch is applied in stream order and split at every
+message that isn't a result: a run event, or a cancellation marker, which
+is applied on its own after the results ahead of it. The marker still cuts
+a run's results at exactly its place for both consumers.
+
+**Settled runs' summaries are cached.** A run that completed with every
+result in, or whose cancellation marker was applied, can't change; its
+latency percentiles, error counts and throughput are computed once and
+kept in memory. A finished run now reports its average throughput (first
+result to last) instead of the rate over the last 30 s, which fell to zero
+half a minute after it ended.
+
+**Result.** Same benchmark: 3,263 tasks/s with one Worker and 5,102 with
+four (7–16×), live progress p50 44–78 ms, and the run summary's p50 from
+107 ms to 19 ms. `make chaos` passes unchanged. Batching adds at most 10 ms
+to a result's latency at low load.
+
+**Alternatives rejected.**
+- **Process partitions concurrently, one message at a time:** more
+  connections, and a run's results share a partition, so its counter rows
+  would still serialise.
+- **Counters only in Redis:** fast, but two sources of truth, and the
+  exactly-once guarantee would need its own design.
+- **Derive counts with `count(*)` on read:** moves the cost to every
+  progress snapshot, which is published four times a second per active run.
+

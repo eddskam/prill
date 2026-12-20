@@ -1,0 +1,55 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tasks AS t SET status = o.status, error_kind = o.error_kind, error_message = o.error_message,\n                                 finished_at = now()\n           FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[]) AS o(id, status, error_kind, error_message)\n           WHERE t.id = o.id AND t.status IN ('pending', 'queued')\n           RETURNING t.id, t.run_id, t.provider_model_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "run_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "run_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "provider_model_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "provider_model_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "TextArray",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4d8e09350f9203abec36aab516cbc5a96fb691e524d4c67064c7616054115ad7"
+}

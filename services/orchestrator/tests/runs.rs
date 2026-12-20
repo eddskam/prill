@@ -567,4 +567,44 @@ async fn tasks_carry_limits_and_judge_and_runs_share_the_queue_fairly() {
     repo::record_outcome(&pool, &outcome).await.unwrap();
     let next = publish_batch(&pool, 4, 5).await;
     assert_eq!((next.len(), per_run(&next, &big)), (1, 1));
+
+    // Outcomes are recorded in batches: the first outcome for a task wins,
+    // within the batch and across batches, and the batch holding a run's
+    // last result completes the run exactly once.
+    let small_tasks: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT id FROM tasks WHERE run_id = $1::uuid ORDER BY id")
+            .bind(&small.id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let ok = |task_id| repo::TaskOutcome { task_id, succeeded: true, error_kind: None, error_message: None };
+    let bad = |task_id| repo::TaskOutcome {
+        task_id,
+        succeeded: false,
+        error_kind: Some("timeout"),
+        error_message: Some("took too long"),
+    };
+    let recorded = repo::record_outcomes(
+        &pool,
+        &[ok(small_tasks[0]), bad(small_tasks[0]), bad(small_tasks[1]), ok(done), ok(small_tasks[2])],
+    )
+    .await
+    .unwrap();
+    let applied = |run_completed| repo::Recorded::Applied { run_completed };
+    assert_eq!(
+        recorded,
+        [applied(false), repo::Recorded::Duplicate, applied(false), repo::Recorded::Duplicate, applied(true)],
+        "one completion, on the run's last task"
+    );
+    let run = repo::get_run(&pool, small.id.parse().unwrap(), None).await.unwrap().unwrap();
+    assert_eq!((run.status.as_str(), run.succeeded, run.failed), ("completed", 2, 1));
+    let finished: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM run_events WHERE run_id = $1::uuid AND kind = 'finished'")
+            .bind(&small.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(finished, 1);
+    let again = repo::record_outcomes(&pool, &[bad(small_tasks[2])]).await.unwrap();
+    assert_eq!(again, [repo::Recorded::Duplicate], "a redelivered batch changes nothing");
 }

@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO task_results (task_id, run_id, provider_model_id, sample_id, sample_ordinal, attempt,\n                                    worker_id, prompt, expected, outcome, output, score, score_detail,\n                                    latency_ms, input_tokens, output_tokens, provider_calls, error_kind,\n                                    error_message, finished_at, judge_input_tokens, judge_output_tokens)\n           SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::int4[], $6::int4[],\n                                $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::float8[],\n                                $13::text[], $14::int4[], $15::int4[], $16::int4[], $17::int4[], $18::text[],\n                                $19::text[], $20::timestamptz[], $21::int4[], $22::int4[])\n           ON CONFLICT (task_id) DO NOTHING\n           RETURNING task_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "task_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "task_results",
+            "name": "task_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "Int4Array",
+        "Int4Array",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Float8Array",
+        "TextArray",
+        "Int4Array",
+        "Int4Array",
+        "Int4Array",
+        "Int4Array",
+        "TextArray",
+        "TextArray",
+        "TimestamptzArray",
+        "Int4Array",
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "55a18d606bfaba23283b26d83a52ab25aebafe6fd50309940c316e20e0804212"
+}
