@@ -88,11 +88,19 @@ pub fn build(run: &RunRow, models: &[ModelRow], t: &Throughput, now: DateTime<Ut
         s => s,
     };
 
-    // Results per second over the last 30 s (or since the first result, if
-    // the run is younger than that).
-    let elapsed = t.first.map_or(0.0, |f| (now - f).num_milliseconds() as f64 / 1000.0);
-    let window = elapsed.clamp(1.0, WINDOW_SECS);
-    let throughput = t.recent as f64 / window;
+    // While running: results per second over the last 30 s (or since the
+    // first result, if the run is younger than that). Once over: the run's
+    // average, first result to last, which stays put.
+    let throughput = if state == pb::RunState::Running {
+        let elapsed = t.first.map_or(0.0, |f| (now - f).num_milliseconds() as f64 / 1000.0);
+        t.recent as f64 / elapsed.clamp(1.0, WINDOW_SECS)
+    } else {
+        let span = match (t.first, t.last) {
+            (Some(f), Some(l)) => (l - f).num_milliseconds() as f64 / 1000.0,
+            _ => 0.0,
+        };
+        f64::from(passed + failed + errored) / span.max(1.0)
+    };
     let remaining = total - (passed + failed + errored);
     let eta_ms = (state == pb::RunState::Running && remaining > 0 && throughput > 0.0)
         .then(|| (f64::from(remaining) / throughput * 1000.0).round() as u64);
@@ -234,7 +242,7 @@ mod tests {
     fn sums_models_and_estimates_time_left() {
         let now = Utc::now();
         // 60 done in the last 30 s of a 2-minute-old run: 2 per second.
-        let t = Throughput { recent: 60, first: Some(now - chrono::Duration::seconds(120)) };
+        let t = Throughput { recent: 60, first: Some(now - chrono::Duration::seconds(120)), last: None };
         let p = build(&run(200, "running"), &[model(100, 50, 10, 0), model(100, 30, 5, 5)], &t, now);
         let c = p.counts.unwrap();
         assert_eq!((c.total, c.done, c.passed, c.failed, c.errored), (200, 100, 80, 15, 5));
@@ -247,7 +255,7 @@ mod tests {
     #[test]
     fn young_runs_use_their_age_as_the_window() {
         let now = Utc::now();
-        let t = Throughput { recent: 10, first: Some(now - chrono::Duration::seconds(5)) };
+        let t = Throughput { recent: 10, first: Some(now - chrono::Duration::seconds(5)), last: None };
         let p = build(&run(100, "running"), &[model(100, 10, 0, 0)], &t, now);
         assert_eq!(p.throughput_per_sec, 2.0);
         assert_eq!(p.eta_ms, Some(45_000));
@@ -257,7 +265,7 @@ mod tests {
     fn completed_only_once_every_result_is_in() {
         // RunFinished arrived ahead of most results.
         let now = Utc::now();
-        let t = Throughput { recent: 12, first: Some(now - chrono::Duration::seconds(2)) };
+        let t = Throughput { recent: 12, first: Some(now - chrono::Duration::seconds(2)), last: None };
         let catching_up = build(&run(200, "completed"), &[model(200, 9, 3, 0)], &t, now);
         assert_eq!(catching_up.state, pb::RunState::Running as i32);
         assert!(catching_up.eta_ms.is_some());
@@ -271,7 +279,7 @@ mod tests {
     #[test]
     fn cancelled_only_once_the_marker_is_read() {
         let now = Utc::now();
-        let t = Throughput { recent: 3, first: Some(now) };
+        let t = Throughput { recent: 3, first: Some(now), last: None };
         // RunFinished(cancelled) came in on eval.runs; the marker on
         // eval.results hasn't been reached yet.
         let announced = RunRow { closed: false, ..run(10, "cancelled") };
@@ -286,19 +294,32 @@ mod tests {
     #[test]
     fn no_eta_when_idle_or_finished() {
         let now = Utc::now();
-        let idle = Throughput { recent: 0, first: Some(now - chrono::Duration::minutes(5)) };
+        let idle = Throughput { recent: 0, first: Some(now - chrono::Duration::minutes(5)), last: None };
         assert_eq!(build(&run(10, "running"), &[model(10, 3, 0, 0)], &idle, now).eta_ms, None);
-        let busy = Throughput { recent: 10, first: Some(now) };
+        let busy = Throughput { recent: 10, first: Some(now), last: None };
         let done = build(&run(10, "completed"), &[model(10, 10, 0, 0)], &busy, now);
         assert_eq!(done.eta_ms, None);
         assert_eq!(done.state, pb::RunState::Completed as i32);
     }
 
     #[test]
+    fn a_finished_run_reports_its_average_rate() {
+        let now = Utc::now();
+        // 10 results over 4 s, finished long ago: nothing recent.
+        let t = Throughput {
+            recent: 0,
+            first: Some(now - chrono::Duration::seconds(64)),
+            last: Some(now - chrono::Duration::seconds(60)),
+        };
+        let p = build(&run(10, "completed"), &[model(10, 10, 0, 0)], &t, now);
+        assert_eq!(p.throughput_per_sec, 2.5);
+    }
+
+    #[test]
     fn unknown_totals_never_go_below_done() {
         // Results arrived before RunStarted: totals are still 0.
         let now = Utc::now();
-        let t = Throughput { recent: 3, first: Some(now) };
+        let t = Throughput { recent: 3, first: Some(now), last: None };
         let p = build(&run(0, "running"), &[model(0, 2, 1, 0)], &t, now);
         assert_eq!(p.counts.unwrap().total, 3);
         assert_eq!(p.models[0].counts.unwrap().total, 3);

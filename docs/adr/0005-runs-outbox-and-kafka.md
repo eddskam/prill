@@ -1,6 +1,6 @@
 # 5. Runs: a transactional outbox, Kafka, and idempotent results
 
-**Status:** Accepted (Day 3–4)
+**Status:** Accepted (Day 3–4). Since Day 14 results are recorded in batches; see [ADR 6](0006-results-and-live-progress.md#update-day-14-results-are-recorded-in-batches).
 
 ## Context
 A run is a fan-out: S samples × M models tasks, each calling a slow,

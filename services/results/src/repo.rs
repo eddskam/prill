@@ -138,6 +138,7 @@ pub async fn apply_run_finished(
     Ok(())
 }
 
+#[derive(Clone)]
 pub struct NewResult<'a> {
     pub task_id: Uuid,
     pub run_id: Uuid,
@@ -165,9 +166,6 @@ pub struct NewResult<'a> {
     pub finished_at: Option<DateTime<Utc>>,
 }
 
-/// Records a task's result and bumps its model's counters, once. Returns
-/// `false` for a task that already has a result (a redelivery, or a later
-/// attempt), or whose run was closed by a cancellation: nothing changes.
 /// What recording a result cost, by the prices the run fixed (zero until
 /// its `RunStarted` arrives), for metrics.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -178,114 +176,210 @@ pub struct RecordedCost {
     pub judge_cost_micros: u64,
 }
 
-/// Records a result once. `None` for a duplicate, or a result of a run
-/// that was cancelled.
-pub async fn record_result(pool: &PgPool, r: &NewResult<'_>) -> sqlx::Result<Option<RecordedCost>> {
-    let mut tx = pool.begin().await?;
-    // The run and model may not be known yet (RunStarted still on its way).
-    sqlx::query!("INSERT INTO runs (id) VALUES ($1) ON CONFLICT DO NOTHING", r.run_id)
-        .execute(&mut *tx)
-        .await?;
-    let closed = sqlx::query_scalar!("SELECT closed FROM runs WHERE id = $1 FOR SHARE", r.run_id)
-        .fetch_one(&mut *tx)
-        .await?;
-    if closed {
-        return Ok(None);
+/// Records a batch of results in one transaction and bumps their models'
+/// counters once per model, not once per result. Returns one entry per
+/// input, in order: `None` for a task that already has a result (a
+/// redelivery, a later attempt, or a repeat within the batch: the first one
+/// wins), or whose run was closed by a cancellation.
+///
+/// The caller passes results that sit between the same two control markers
+/// of the stream (see the consumer), so "closed" means the same here as it
+/// would one result at a time.
+pub async fn record_results(
+    pool: &PgPool,
+    results: &[NewResult<'_>],
+) -> sqlx::Result<Vec<Option<RecordedCost>>> {
+    use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+    let mut out = vec![None; results.len()];
+    if results.is_empty() {
+        return Ok(out);
     }
+    let mut tx = pool.begin().await?;
+
+    // The runs and models may not be known yet (RunStarted still on its
+    // way). Rows are locked in id order, so two writers can't deadlock.
+    let run_ids: Vec<Uuid> = results.iter().map(|r| r.run_id).collect::<BTreeSet<_>>().into_iter().collect();
     sqlx::query!(
-        "INSERT INTO run_models (run_id, provider_model_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        r.run_id,
-        r.provider_model_id
+        "INSERT INTO runs (id) SELECT unnest($1::uuid[]) ORDER BY 1 ON CONFLICT DO NOTHING",
+        &run_ids
     )
     .execute(&mut *tx)
     .await?;
-    let inserted = sqlx::query_scalar!(
+    let closed: HashSet<Uuid> = sqlx::query_scalar!(
+        "SELECT id FROM runs WHERE id = ANY($1) AND closed ORDER BY id FOR SHARE",
+        &run_ids
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .collect();
+
+    // What to insert: open runs only, and each task's first result.
+    let mut seen = HashSet::new();
+    let keep: Vec<usize> = (0..results.len())
+        .filter(|&i| !closed.contains(&results[i].run_id) && seen.insert(results[i].task_id))
+        .collect();
+    if keep.is_empty() {
+        tx.commit().await?;
+        return Ok(out);
+    }
+    let pairs: BTreeSet<(Uuid, Uuid)> =
+        keep.iter().map(|&i| (results[i].run_id, results[i].provider_model_id)).collect();
+    let (pair_runs, pair_models): (Vec<Uuid>, Vec<Uuid>) = pairs.iter().copied().unzip();
+    sqlx::query!(
+        r#"INSERT INTO run_models (run_id, provider_model_id)
+           SELECT * FROM unnest($1::uuid[], $2::uuid[]) ORDER BY 1, 2 ON CONFLICT DO NOTHING"#,
+        &pair_runs,
+        &pair_models
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    let col = |f: fn(&NewResult<'_>) -> Uuid| keep.iter().map(|&i| f(&results[i])).collect::<Vec<_>>();
+    let ints = |f: fn(&NewResult<'_>) -> i32| keep.iter().map(|&i| f(&results[i])).collect::<Vec<_>>();
+    let texts = |f: for<'a> fn(&'a NewResult<'a>) -> Option<&'a str>| {
+        keep.iter().map(|&i| f(&results[i]).map(str::to_owned)).collect::<Vec<_>>()
+    };
+    let inserted: HashSet<Uuid> = sqlx::query_scalar!(
         r#"INSERT INTO task_results (task_id, run_id, provider_model_id, sample_id, sample_ordinal, attempt,
                                     worker_id, prompt, expected, outcome, output, score, score_detail,
                                     latency_ms, input_tokens, output_tokens, provider_calls, error_kind,
                                     error_message, finished_at, judge_input_tokens, judge_output_tokens)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-                   $21, $22)
+           SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::int4[], $6::int4[],
+                                $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::float8[],
+                                $13::text[], $14::int4[], $15::int4[], $16::int4[], $17::int4[], $18::text[],
+                                $19::text[], $20::timestamptz[], $21::int4[], $22::int4[])
            ON CONFLICT (task_id) DO NOTHING
            RETURNING task_id"#,
-        r.task_id,
-        r.run_id,
-        r.provider_model_id,
-        r.sample_id,
-        r.sample_ordinal,
-        r.attempt,
-        r.worker_id,
-        r.prompt,
-        r.expected,
-        r.outcome,
-        r.output,
-        r.score,
-        r.score_detail,
-        r.latency_ms,
-        r.input_tokens,
-        r.output_tokens,
-        r.provider_calls,
-        r.error_kind,
-        r.error_message,
-        r.finished_at,
-        r.judge_input_tokens,
-        r.judge_output_tokens,
+        &col(|r| r.task_id),
+        &col(|r| r.run_id),
+        &col(|r| r.provider_model_id),
+        &col(|r| r.sample_id),
+        &ints(|r| r.sample_ordinal),
+        &ints(|r| r.attempt),
+        &texts(|r| Some(r.worker_id)) as &[Option<String>],
+        &texts(|r| Some(r.prompt)) as &[Option<String>],
+        &texts(|r| r.expected) as &[Option<String>],
+        &texts(|r| Some(r.outcome)) as &[Option<String>],
+        &texts(|r| r.output) as &[Option<String>],
+        &keep.iter().map(|&i| results[i].score).collect::<Vec<_>>() as &[Option<f64>],
+        &texts(|r| Some(r.score_detail)) as &[Option<String>],
+        &keep.iter().map(|&i| results[i].latency_ms).collect::<Vec<_>>() as &[Option<i32>],
+        &ints(|r| r.input_tokens),
+        &ints(|r| r.output_tokens),
+        &ints(|r| r.provider_calls),
+        &texts(|r| r.error_kind) as &[Option<String>],
+        &texts(|r| r.error_message) as &[Option<String>],
+        &keep.iter().map(|&i| results[i].finished_at).collect::<Vec<_>>() as &[Option<DateTime<Utc>>],
+        &ints(|r| r.judge_input_tokens),
+        &ints(|r| r.judge_output_tokens),
     )
-    .fetch_optional(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?
-    .is_some();
-    if !inserted {
-        return Ok(None);
+    .into_iter()
+    .collect();
+    let recorded: Vec<usize> = keep.into_iter().filter(|&i| inserted.contains(&results[i].task_id)).collect();
+    if recorded.is_empty() {
+        tx.commit().await?;
+        return Ok(out);
     }
-    let (passed, failed, errored) = match r.outcome {
-        "passed" => (1, 0, 0),
-        "failed" => (0, 1, 0),
-        _ => (0, 0, 1),
-    };
-    let model = sqlx::query!(
-        r#"UPDATE run_models SET
-             passed = passed + $3, failed = failed + $4, errored = errored + $5,
-             score_sum = score_sum + $6, input_tokens = input_tokens + $7, output_tokens = output_tokens + $8,
-             judge_input_tokens = judge_input_tokens + $9, judge_output_tokens = judge_output_tokens + $10
-           WHERE run_id = $1 AND provider_model_id = $2
-           RETURNING display_name, price_in_micros_per_mtok, price_out_micros_per_mtok"#,
-        r.run_id,
-        r.provider_model_id,
-        passed,
-        failed,
-        errored,
-        r.score.unwrap_or(0.0),
-        i64::from(r.input_tokens),
-        i64::from(r.output_tokens),
-        i64::from(r.judge_input_tokens),
-        i64::from(r.judge_output_tokens),
+
+    // One counter update per model, summing the batch.
+    #[derive(Default)]
+    struct Delta {
+        passed: i32,
+        failed: i32,
+        errored: i32,
+        score_sum: f64,
+        input_tokens: i64,
+        output_tokens: i64,
+        judge_input_tokens: i64,
+        judge_output_tokens: i64,
+    }
+    let mut deltas: BTreeMap<(Uuid, Uuid), Delta> = BTreeMap::new();
+    for &i in &recorded {
+        let r = &results[i];
+        let d = deltas.entry((r.run_id, r.provider_model_id)).or_default();
+        match r.outcome {
+            "passed" => d.passed += 1,
+            "failed" => d.failed += 1,
+            _ => d.errored += 1,
+        }
+        d.score_sum += r.score.unwrap_or(0.0);
+        d.input_tokens += i64::from(r.input_tokens);
+        d.output_tokens += i64::from(r.output_tokens);
+        d.judge_input_tokens += i64::from(r.judge_input_tokens);
+        d.judge_output_tokens += i64::from(r.judge_output_tokens);
+    }
+    let field = |f: fn(&Delta) -> i64| deltas.values().map(f).collect::<Vec<_>>();
+    let counts = |f: fn(&Delta) -> i32| deltas.values().map(f).collect::<Vec<_>>();
+    let prices: HashMap<(Uuid, Uuid), (String, i64, i64)> = sqlx::query!(
+        r#"UPDATE run_models AS m SET
+             passed = m.passed + d.passed, failed = m.failed + d.failed, errored = m.errored + d.errored,
+             score_sum = m.score_sum + d.score_sum,
+             input_tokens = m.input_tokens + d.input_tokens, output_tokens = m.output_tokens + d.output_tokens,
+             judge_input_tokens = m.judge_input_tokens + d.judge_input_tokens,
+             judge_output_tokens = m.judge_output_tokens + d.judge_output_tokens
+           FROM unnest($1::uuid[], $2::uuid[], $3::int4[], $4::int4[], $5::int4[], $6::float8[],
+                       $7::int8[], $8::int8[], $9::int8[], $10::int8[])
+                AS d(run_id, provider_model_id, passed, failed, errored, score_sum,
+                     input_tokens, output_tokens, judge_input_tokens, judge_output_tokens)
+           WHERE m.run_id = d.run_id AND m.provider_model_id = d.provider_model_id
+           RETURNING m.run_id, m.provider_model_id, m.display_name,
+                     m.price_in_micros_per_mtok, m.price_out_micros_per_mtok"#,
+        &deltas.keys().map(|k| k.0).collect::<Vec<_>>(),
+        &deltas.keys().map(|k| k.1).collect::<Vec<_>>(),
+        &counts(|d| d.passed),
+        &counts(|d| d.failed),
+        &counts(|d| d.errored),
+        &deltas.values().map(|d| d.score_sum).collect::<Vec<_>>(),
+        &field(|d| d.input_tokens),
+        &field(|d| d.output_tokens),
+        &field(|d| d.judge_input_tokens),
+        &field(|d| d.judge_output_tokens),
     )
-    .fetch_one(&mut *tx)
-    .await?;
-    let run = sqlx::query!(
-        r#"UPDATE runs SET updated_at = now() WHERE id = $1
-           RETURNING judge_display_name, judge_price_in_micros_per_mtok, judge_price_out_micros_per_mtok"#,
-        r.run_id
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|m| {
+        let name = m.display_name.unwrap_or_default();
+        ((m.run_id, m.provider_model_id), (name, m.price_in_micros_per_mtok, m.price_out_micros_per_mtok))
+    })
+    .collect();
+    let touched: Vec<Uuid> = deltas.keys().map(|k| k.0).collect::<BTreeSet<_>>().into_iter().collect();
+    let judges: HashMap<Uuid, (String, i64, i64)> = sqlx::query!(
+        r#"UPDATE runs SET updated_at = now() WHERE id = ANY($1)
+           RETURNING id, judge_display_name, judge_price_in_micros_per_mtok, judge_price_out_micros_per_mtok"#,
+        &touched
     )
-    .fetch_one(&mut *tx)
-    .await?;
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|r| {
+        let name = r.judge_display_name.unwrap_or_default();
+        (r.id, (name, r.judge_price_in_micros_per_mtok, r.judge_price_out_micros_per_mtok))
+    })
+    .collect();
     tx.commit().await?;
-    Ok(Some(RecordedCost {
-        model: model.display_name.unwrap_or_default(),
-        cost_micros: cost_micros(
-            i64::from(r.input_tokens),
-            i64::from(r.output_tokens),
-            model.price_in_micros_per_mtok,
-            model.price_out_micros_per_mtok,
-        ),
-        judge: run.judge_display_name.unwrap_or_default(),
-        judge_cost_micros: cost_micros(
-            i64::from(r.judge_input_tokens),
-            i64::from(r.judge_output_tokens),
-            run.judge_price_in_micros_per_mtok,
-            run.judge_price_out_micros_per_mtok,
-        ),
-    }))
+
+    for i in recorded {
+        let r = &results[i];
+        let (model, p_in, p_out) = prices.get(&(r.run_id, r.provider_model_id)).cloned().unwrap_or_default();
+        let (judge, j_in, j_out) = judges.get(&r.run_id).cloned().unwrap_or_default();
+        out[i] = Some(RecordedCost {
+            model,
+            cost_micros: cost_micros(i64::from(r.input_tokens), i64::from(r.output_tokens), p_in, p_out),
+            judge,
+            judge_cost_micros: cost_micros(
+                i64::from(r.judge_input_tokens),
+                i64::from(r.judge_output_tokens),
+                j_in,
+                j_out,
+            ),
+        });
+    }
+    Ok(out)
 }
 
 // ---------- reads ----------
@@ -369,11 +463,13 @@ pub async fn run_judge(db: impl PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Op
     .await
 }
 
+#[derive(Debug, Clone, Default)]
 pub struct Throughput {
     /// Results recorded in the last 30 seconds.
     pub recent: i64,
-    /// When the run's first result was recorded.
+    /// When the run's first and last results were recorded.
     pub first: Option<DateTime<Utc>>,
+    pub last: Option<DateTime<Utc>>,
 }
 
 pub async fn throughput(db: impl PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<Throughput> {
@@ -381,12 +477,13 @@ pub async fn throughput(db: impl PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<T
         r#"SELECT
              (SELECT count(*) FROM task_results
               WHERE run_id = $1 AND recorded_at > now() - interval '30 seconds') AS "recent!",
-             (SELECT min(recorded_at) FROM task_results WHERE run_id = $1) AS first"#,
+             (SELECT min(recorded_at) FROM task_results WHERE run_id = $1) AS first,
+             (SELECT max(recorded_at) FROM task_results WHERE run_id = $1) AS last"#,
         run_id
     )
     .fetch_one(db)
     .await?;
-    Ok(Throughput { recent: row.recent, first: row.first })
+    Ok(Throughput { recent: row.recent, first: row.first, last: row.last })
 }
 
 pub struct LatencyRow {

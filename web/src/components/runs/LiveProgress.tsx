@@ -64,7 +64,7 @@ export function LiveProgress({ progress, connection }: { progress: RunProgress; 
                   : "—"
                 : `${progress.throughput_per_sec.toFixed(1)}/s`
             }
-            sub={running ? `${progress.throughput_per_sec.toFixed(1)} tasks/s` : "over the last 30 s"}
+            sub={running ? `${progress.throughput_per_sec.toFixed(1)} tasks/s` : "average over the run"}
           />
         </div>
         <div className="grid gap-2" data-testid="overall-progress">

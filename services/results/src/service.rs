@@ -1,6 +1,7 @@
 //! The gRPC API: read-only views of what the consumer recorded.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use prill_common::{cursor, id};
 use prill_proto::results::v1 as pb;
@@ -17,11 +18,58 @@ use crate::repo::{self, ComparisonCounts, ModelRow, ResultRow, RunRow, Side};
 #[derive(Clone)]
 pub struct ResultsGrpc {
     pool: PgPool,
+    /// The costly parts of finished runs' summaries, which can't change.
+    settled: Arc<Mutex<HashMap<Uuid, Arc<Settled>>>>,
 }
+
+/// What a finished run's summary needs beyond its counters: computed once,
+/// then kept. A run is settled once it completed with every result in, or
+/// its cancellation marker was applied; nothing after that is counted.
+struct Settled {
+    throughput: repo::Throughput,
+    latencies: HashMap<Uuid, repo::LatencyRow>,
+    errors: HashMap<Uuid, Vec<pb::ErrorCount>>,
+}
+
+/// Settled runs kept in memory; past this the cache starts over.
+const MAX_SETTLED: usize = 2_048;
 
 impl ResultsGrpc {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self { pool, settled: Arc::default() }
+    }
+
+    /// Throughput, latency percentiles and error counts: from the cache for
+    /// a settled run, else from the database (and cached if now settled).
+    async fn stats(&self, run: &RunRow, models: &[ModelRow]) -> Result<Arc<Settled>> {
+        if let Some(s) = self.settled.lock().expect("settled cache poisoned").get(&run.id) {
+            return Ok(Arc::clone(s));
+        }
+        let throughput = repo::throughput(&self.pool, run.id).await?;
+        let latencies = repo::latency_percentiles(&self.pool, run.id)
+            .await?
+            .into_iter()
+            .map(|l| (l.provider_model_id, l))
+            .collect();
+        let mut errors: HashMap<Uuid, Vec<pb::ErrorCount>> = HashMap::new();
+        for e in repo::error_counts(&self.pool, run.id).await? {
+            errors
+                .entry(e.provider_model_id)
+                .or_default()
+                .push(pb::ErrorCount { kind: e.kind, count: u32::try_from(e.count).unwrap_or(u32::MAX) });
+        }
+        let stats = Arc::new(Settled { throughput, latencies, errors });
+        let done: i32 = models.iter().map(|m| m.passed + m.failed + m.errored).sum();
+        let settled =
+            (run.state == "completed" && done >= run.total_tasks) || (run.state == "cancelled" && run.closed);
+        if settled {
+            let mut cache = self.settled.lock().expect("settled cache poisoned");
+            if cache.len() >= MAX_SETTLED {
+                cache.clear();
+            }
+            cache.insert(run.id, Arc::clone(&stats));
+        }
+        Ok(stats)
     }
 
     /// The run, if the caller may see it. Runs are private to their owner;
@@ -44,19 +92,7 @@ impl ResultsGrpc {
     async fn get_run_summary(&self, r: pb::GetRunSummaryRequest) -> Result<pb::RunSummary> {
         let run = self.visible_run(r.caller, &r.run_id).await?;
         let models = repo::run_models(&self.pool, run.id).await?;
-        let throughput = repo::throughput(&self.pool, run.id).await?;
-        let latencies: HashMap<Uuid, repo::LatencyRow> = repo::latency_percentiles(&self.pool, run.id)
-            .await?
-            .into_iter()
-            .map(|l| (l.provider_model_id, l))
-            .collect();
-        let mut errors: HashMap<Uuid, Vec<pb::ErrorCount>> = HashMap::new();
-        for e in repo::error_counts(&self.pool, run.id).await? {
-            errors
-                .entry(e.provider_model_id)
-                .or_default()
-                .push(pb::ErrorCount { kind: e.kind, count: u32::try_from(e.count).unwrap_or(u32::MAX) });
-        }
+        let stats = self.stats(&run, &models).await?;
 
         let judge = repo::run_judge(&self.pool, run.id).await?;
         let summaries: Vec<pb::ModelSummary> = models
@@ -64,15 +100,15 @@ impl ResultsGrpc {
             .map(|m| {
                 summarise(
                     m,
-                    latencies.get(&m.provider_model_id),
-                    errors.remove(&m.provider_model_id),
+                    stats.latencies.get(&m.provider_model_id),
+                    stats.errors.get(&m.provider_model_id).cloned(),
                     judge.as_ref(),
                 )
             })
             .collect();
         let judge_cost_micros: u64 = summaries.iter().map(|s| s.judge_cost_micros).sum();
         Ok(pb::RunSummary {
-            progress: Some(progress::build(&run, &models, &throughput, chrono::Utc::now())),
+            progress: Some(progress::build(&run, &models, &stats.throughput, chrono::Utc::now())),
             // Everything the run spent: its models' calls and its judge's.
             cost_micros: summaries
                 .iter()

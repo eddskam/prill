@@ -482,65 +482,127 @@ pub enum Recorded {
 /// Records a task's outcome and bumps the run's counters, once. A second
 /// result for the same task (Kafka redelivery) changes nothing.
 pub async fn record_outcome(pool: &PgPool, o: &TaskOutcome<'_>) -> sqlx::Result<Recorded> {
-    let status = match (o.succeeded, o.error_kind) {
+    let mut recorded = record_outcomes(pool, std::slice::from_ref(o)).await?;
+    Ok(recorded.pop().unwrap_or(Recorded::Duplicate))
+}
+
+/// Records a batch of outcomes in one transaction, with one counter update
+/// per run and model instead of one per task. Returns one entry per input,
+/// in order; a task that already finished, or that appears earlier in the
+/// batch, is a `Duplicate` (the first outcome wins). Rows are locked in id
+/// order, so two writers can't deadlock.
+pub async fn record_outcomes(pool: &PgPool, outcomes: &[TaskOutcome<'_>]) -> sqlx::Result<Vec<Recorded>> {
+    use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+    let mut out: Vec<Recorded> = outcomes.iter().map(|_| Recorded::Duplicate).collect();
+    let mut seen = HashSet::new();
+    let first: Vec<usize> = (0..outcomes.len()).filter(|&i| seen.insert(outcomes[i].task_id)).collect();
+    if first.is_empty() {
+        return Ok(out);
+    }
+    let status = |o: &TaskOutcome<'_>| match (o.succeeded, o.error_kind) {
         (true, _) => "succeeded",
         // The Orchestrator's own stand-in result for a task it gave up on.
         (false, Some(DEAD_LETTERED)) => "dead",
         (false, _) => "failed",
     };
-    let (ok, bad) = if o.succeeded { (1, 0) } else { (0, 1) };
+    let ids: Vec<Uuid> = first.iter().map(|&i| outcomes[i].task_id).collect();
+
     let mut tx = pool.begin().await?;
-    let Some(task) = sqlx::query!(
-        r#"UPDATE tasks SET status = $2, error_kind = $3, error_message = $4, finished_at = now()
-           WHERE id = $1 AND status IN ('pending', 'queued')
-           RETURNING run_id, provider_model_id"#,
-        o.task_id,
-        status,
-        o.error_kind,
-        o.error_message
+    sqlx::query!("SELECT id FROM tasks WHERE id = ANY($1) ORDER BY id FOR UPDATE", &ids)
+        .fetch_all(&mut *tx)
+        .await?;
+    let finished: HashMap<Uuid, (Uuid, Uuid)> = sqlx::query!(
+        r#"UPDATE tasks AS t SET status = o.status, error_kind = o.error_kind, error_message = o.error_message,
+                                 finished_at = now()
+           FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[]) AS o(id, status, error_kind, error_message)
+           WHERE t.id = o.id AND t.status IN ('pending', 'queued')
+           RETURNING t.id, t.run_id, t.provider_model_id"#,
+        &ids,
+        &first.iter().map(|&i| status(&outcomes[i]).to_owned()).collect::<Vec<_>>(),
+        &first.iter().map(|&i| outcomes[i].error_kind.map(str::to_owned)).collect::<Vec<_>>() as &[Option<String>],
+        &first.iter().map(|&i| outcomes[i].error_message.map(str::to_owned)).collect::<Vec<_>>()
+            as &[Option<String>],
     )
-    .fetch_optional(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?
-    else {
-        return Ok(Recorded::Duplicate);
-    };
+    .into_iter()
+    .map(|t| (t.id, (t.run_id, t.provider_model_id)))
+    .collect();
+    if finished.is_empty() {
+        tx.commit().await?;
+        return Ok(out);
+    }
+
+    // (succeeded, failed) per run and model, then per run.
+    let mut per_model: BTreeMap<(Uuid, Uuid), (i32, i32)> = BTreeMap::new();
+    for &i in &first {
+        let o = &outcomes[i];
+        if let Some(key) = finished.get(&o.task_id) {
+            let d = per_model.entry(*key).or_default();
+            if o.succeeded { d.0 += 1 } else { d.1 += 1 }
+        }
+    }
+    let mut per_run: BTreeMap<Uuid, (i32, i32)> = BTreeMap::new();
+    for ((run, _), (ok, bad)) in &per_model {
+        let d = per_run.entry(*run).or_default();
+        d.0 += ok;
+        d.1 += bad;
+    }
     sqlx::query!(
-        r#"UPDATE run_models SET succeeded = succeeded + $3, failed = failed + $4
-           WHERE run_id = $1 AND provider_model_id = $2"#,
-        task.run_id,
-        task.provider_model_id,
-        ok,
-        bad
+        r#"UPDATE run_models AS m SET succeeded = m.succeeded + d.ok, failed = m.failed + d.bad
+           FROM unnest($1::uuid[], $2::uuid[], $3::int4[], $4::int4[]) AS d(run_id, provider_model_id, ok, bad)
+           WHERE m.run_id = d.run_id AND m.provider_model_id = d.provider_model_id"#,
+        &per_model.keys().map(|k| k.0).collect::<Vec<_>>(),
+        &per_model.keys().map(|k| k.1).collect::<Vec<_>>(),
+        &per_model.values().map(|d| d.0).collect::<Vec<_>>(),
+        &per_model.values().map(|d| d.1).collect::<Vec<_>>(),
     )
     .execute(&mut *tx)
     .await?;
+    let run_ids: Vec<Uuid> = per_run.keys().copied().collect();
+    sqlx::query!("SELECT id FROM runs WHERE id = ANY($1) ORDER BY id FOR UPDATE", &run_ids)
+        .fetch_all(&mut *tx)
+        .await?;
     // Only a fully expanded ('running') run can complete here; a run still
-    // expanding completes in finish_expansion.
-    let run_status = sqlx::query_scalar!(
-        r#"UPDATE runs SET
-             succeeded = succeeded + $2,
-             failed = failed + $3,
-             status = CASE WHEN status = 'running' AND succeeded + failed + 1 >= total_tasks
-                           THEN 'completed' ELSE status END,
-             finished_at = CASE WHEN status = 'running' AND succeeded + failed + 1 >= total_tasks
-                                THEN now() ELSE finished_at END,
+    // expanding completes in finish_expansion. Only the batch holding a
+    // run's last result moves it to completed, so this happens once per run.
+    let completed: BTreeSet<Uuid> = sqlx::query!(
+        r#"UPDATE runs AS r SET
+             succeeded = r.succeeded + d.ok,
+             failed = r.failed + d.bad,
+             status = CASE WHEN r.status = 'running' AND r.succeeded + r.failed + d.ok + d.bad >= r.total_tasks
+                           THEN 'completed' ELSE r.status END,
+             finished_at = CASE WHEN r.status = 'running' AND r.succeeded + r.failed + d.ok + d.bad >= r.total_tasks
+                                THEN now() ELSE r.finished_at END,
              updated_at = now()
-           WHERE id = $1
-           RETURNING status"#,
-        task.run_id,
-        ok,
-        bad
+           FROM unnest($1::uuid[], $2::int4[], $3::int4[]) AS d(id, ok, bad)
+           WHERE r.id = d.id
+           RETURNING r.id, r.status"#,
+        &run_ids,
+        &per_run.values().map(|d| d.0).collect::<Vec<_>>(),
+        &per_run.values().map(|d| d.1).collect::<Vec<_>>(),
     )
-    .fetch_one(&mut *tx)
-    .await?;
-    // Only the last task's result moves the run to completed, so this
-    // happens once per run.
-    let run_completed = run_status == "completed";
-    if run_completed {
-        queue_run_event(&mut tx, task.run_id, "finished").await?;
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .filter(|r| r.status == "completed")
+    .map(|r| r.id)
+    .collect();
+    for run_id in &completed {
+        queue_run_event(&mut tx, *run_id, "finished").await?;
     }
     tx.commit().await?;
-    Ok(Recorded::Applied { run_completed })
+
+    // The run's last task is the one that completed it; mark it once.
+    let mut marked = HashSet::new();
+    for &i in first.iter().rev() {
+        if let Some((run, _)) = finished.get(&outcomes[i].task_id) {
+            let run_completed = completed.contains(run) && marked.insert(*run);
+            out[i] = Recorded::Applied { run_completed };
+        }
+    }
+    Ok(out)
 }
 
 /// Whether a task id exists at all (to tell redeliveries from strays).

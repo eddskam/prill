@@ -1,28 +1,28 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT closed FROM runs WHERE id = $1 FOR SHARE",
+  "query": "SELECT id FROM runs WHERE id = ANY($1) AND closed ORDER BY id FOR SHARE",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "closed",
-        "type_info": "Bool",
+        "name": "id",
+        "type_info": "Uuid",
         "origin": {
           "Table": {
             "table": "runs",
-            "name": "closed"
+            "name": "id"
           }
         }
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "UuidArray"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "0c332354e4587874dbdffb267daf2315207eb1d6de3ddfb10f22ec28d19fcf56"
+  "hash": "5c44f0c200e0de7252c05d4b4de6198e91e3bd7f1ed09e04b8cb52179f4fde0f"
 }

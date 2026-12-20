@@ -37,6 +37,12 @@ pub const DLQ_TOPIC: &str = "eval.dlq";
 /// Partitions per topic: the ceiling on how many workers share the load.
 pub const DEFAULT_PARTITIONS: i32 = 12;
 
+/// Most messages a consumer takes into one batch: one database transaction.
+pub const MAX_BATCH: usize = 500;
+/// How long a consumer waits for more messages after the first one before
+/// handling what it has: the most batching adds to a result's latency.
+pub const BATCH_LINGER: Duration = Duration::from_millis(10);
+
 pub const EVAL_TASK_TYPE: &str = "prill.events.v1.EvalTask";
 pub const EVAL_RESULT_TYPE: &str = "prill.events.v1.EvalResult";
 pub const RUN_EVENT_TYPE: &str = "prill.events.v1.RunEvent";
@@ -257,4 +263,32 @@ pub fn decode<M: prost::Message + Default>(msg: &BorrowedMessage<'_>, expected: 
     }
     let payload = msg.payload().ok_or(Error::EmptyPayload)?;
     Ok(M::decode(payload)?)
+}
+
+/// Receives a batch: waits for one message, then takes whatever else arrives
+/// within `linger`, up to `max` messages, in delivery order (so each
+/// partition's messages stay in order). Empty after a receive error, which is
+/// logged; the caller just asks again.
+pub async fn recv_batch(consumer: &StreamConsumer, max: usize, linger: Duration) -> Vec<BorrowedMessage<'_>> {
+    let first = match consumer.recv().await {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::warn!(error = %e, "kafka receive error");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            return Vec::new();
+        }
+    };
+    let mut batch = vec![first];
+    let deadline = tokio::time::Instant::now() + linger;
+    while batch.len() < max {
+        match tokio::time::timeout_at(deadline, consumer.recv()).await {
+            Ok(Ok(m)) => batch.push(m),
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "kafka receive error");
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    batch
 }

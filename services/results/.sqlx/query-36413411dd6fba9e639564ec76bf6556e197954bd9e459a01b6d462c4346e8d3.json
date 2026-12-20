@@ -1,0 +1,85 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE run_models AS m SET\n             passed = m.passed + d.passed, failed = m.failed + d.failed, errored = m.errored + d.errored,\n             score_sum = m.score_sum + d.score_sum,\n             input_tokens = m.input_tokens + d.input_tokens, output_tokens = m.output_tokens + d.output_tokens,\n             judge_input_tokens = m.judge_input_tokens + d.judge_input_tokens,\n             judge_output_tokens = m.judge_output_tokens + d.judge_output_tokens\n           FROM unnest($1::uuid[], $2::uuid[], $3::int4[], $4::int4[], $5::int4[], $6::float8[],\n                       $7::int8[], $8::int8[], $9::int8[], $10::int8[])\n                AS d(run_id, provider_model_id, passed, failed, errored, score_sum,\n                     input_tokens, output_tokens, judge_input_tokens, judge_output_tokens)\n           WHERE m.run_id = d.run_id AND m.provider_model_id = d.provider_model_id\n           RETURNING m.run_id, m.provider_model_id, m.display_name,\n                     m.price_in_micros_per_mtok, m.price_out_micros_per_mtok",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "run_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "run_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "provider_model_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "provider_model_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "price_in_micros_per_mtok",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "price_in_micros_per_mtok"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "price_out_micros_per_mtok",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "run_models",
+            "name": "price_out_micros_per_mtok"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "Int4Array",
+        "Int4Array",
+        "Int4Array",
+        "Float8Array",
+        "Int8Array",
+        "Int8Array",
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "36413411dd6fba9e639564ec76bf6556e197954bd9e459a01b6d462c4346e8d3"
+}

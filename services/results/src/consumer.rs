@@ -46,35 +46,87 @@ enum Change<'a> {
     Cancelled { run_id: Uuid, at: DateTime<Utc> },
 }
 
+/// A message, decoded; borrowed from by its [`Change`].
+enum Decoded {
+    Result(ev::EvalResult),
+    Run(ev::RunEvent),
+    Control(ev::RunControl),
+    /// Unusable: logged and skipped.
+    Skip,
+}
+
 impl ResultsConsumer {
     pub async fn run(self, shutdown: CancellationToken) {
         loop {
-            let msg = tokio::select! {
+            let batch = tokio::select! {
                 () = shutdown.cancelled() => break,
-                msg = self.consumer.recv() => msg,
+                b = prill_messaging::recv_batch(&self.consumer, prill_messaging::MAX_BATCH, prill_messaging::BATCH_LINGER) => b,
             };
-            match msg {
-                Ok(m) => {
-                    let span = prill_messaging::consume_span(&m, "record");
-                    if self.handle(&m, &shutdown).instrument(span).await
-                        && let Err(e) = self.consumer.store_offset_from_message(&m)
-                    {
-                        tracing::warn!(error = %e, "could not store offset");
-                    }
+            let done = self.handle_batch(&batch, &shutdown).await;
+            for m in &batch[..done] {
+                if let Err(e) = self.consumer.store_offset_from_message(m) {
+                    tracing::warn!(error = %e, "could not store offset");
                 }
-                Err(e) => {
-                    tracing::warn!(error = %e, "kafka receive error");
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
+            }
+            if done < batch.len() {
+                break; // shutting down mid-retry
             }
         }
         // Commit what was stored so a restart doesn't replay it.
         let _ = self.consumer.commit_consumer_state(CommitMode::Sync);
     }
 
-    /// Returns whether the message is done with (applied, or skipped as
-    /// unusable). `false` only when shutting down mid-retry.
-    async fn handle(&self, m: &BorrowedMessage<'_>, shutdown: &CancellationToken) -> bool {
+    /// Applies a batch in stream order and returns how many of its messages
+    /// are done with (applied, or skipped as unusable): all of them, unless
+    /// shutdown interrupts a retry. Consecutive results are written in one
+    /// transaction; anything else (a run event, a cancellation marker) is
+    /// applied on its own, after the results before it, so a marker still
+    /// splits a run's results at exactly its place in the stream.
+    async fn handle_batch(&self, batch: &[BorrowedMessage<'_>], shutdown: &CancellationToken) -> usize {
+        // Each message keeps its own consumer span (joining the producer's
+        // trace) until it is applied.
+        let spans: Vec<_> = batch.iter().map(|m| prill_messaging::consume_span(m, "record")).collect();
+        let decoded: Vec<Decoded> = batch.iter().map(|m| self.decode(m)).collect();
+        let changes: Vec<Option<Change<'_>>> = decoded.iter().map(to_change).collect();
+
+        let mut i = 0;
+        while i < changes.len() {
+            if !matches!(changes[i], Some(Change::Result(_))) {
+                if let Some(change) = &changes[i]
+                    && !self.apply_with_retry(change, shutdown).instrument(spans[i].clone()).await
+                {
+                    return i;
+                }
+                i += 1;
+                continue;
+            }
+            // The run of results (and skipped messages) up to the next
+            // control message or run event.
+            let end = (i..changes.len())
+                .find(|&j| {
+                    matches!(
+                        changes[j],
+                        Some(Change::Started(_) | Change::Finished { .. } | Change::Cancelled { .. })
+                    )
+                })
+                .unwrap_or(changes.len());
+            let results: Vec<&NewResult<'_>> = changes[i..end]
+                .iter()
+                .filter_map(|c| match c {
+                    Some(Change::Result(r)) => Some(r),
+                    _ => None,
+                })
+                .collect();
+            let span = tracing::info_span!("record results", results = results.len());
+            if !self.record_with_retry(&results, shutdown).instrument(span).await {
+                return i;
+            }
+            i = end;
+        }
+        changes.len()
+    }
+
+    fn decode(&self, m: &BorrowedMessage<'_>) -> Decoded {
         let skip = |why: &str| {
             // Poison message: skip it (a dead-letter topic comes later).
             tracing::warn!(
@@ -84,47 +136,74 @@ impl ResultsConsumer {
                 why,
                 "skipping message"
             );
-            true
+            Decoded::Skip
         };
-        let result: ev::EvalResult;
-        let run_event: ev::RunEvent;
-        let change = if m.topic() == self.results_topic
+        if m.topic() == self.results_topic
             && prill_messaging::event_type(m).as_deref() == Some(prill_messaging::RUN_CONTROL_TYPE)
         {
-            let control: ev::RunControl = match prill_messaging::decode(m, prill_messaging::RUN_CONTROL_TYPE)
-            {
-                Ok(c) => c,
-                Err(e) => return skip(&e.to_string()),
-            };
-            match to_control(&control) {
-                Ok(c) => c,
-                Err(why) => return skip(why),
+            match prill_messaging::decode(m, prill_messaging::RUN_CONTROL_TYPE) {
+                Ok(c) => Decoded::Control(c),
+                Err(e) => skip(&e.to_string()),
             }
         } else if m.topic() == self.results_topic {
-            result = match prill_messaging::decode(m, prill_messaging::EVAL_RESULT_TYPE) {
-                Ok(r) => r,
-                Err(e) => return skip(&e.to_string()),
-            };
-            match to_result(&result) {
-                Ok(r) => Change::Result(r),
-                Err(why) => return skip(why),
+            match prill_messaging::decode(m, prill_messaging::EVAL_RESULT_TYPE) {
+                Ok(r) => Decoded::Result(r),
+                Err(e) => skip(&e.to_string()),
             }
         } else if m.topic() == self.runs_topic {
-            run_event = match prill_messaging::decode(m, prill_messaging::RUN_EVENT_TYPE) {
-                Ok(e) => e,
-                Err(e) => return skip(&e.to_string()),
-            };
-            match to_run_change(&run_event) {
-                Ok(c) => c,
-                Err(why) => return skip(why),
+            match prill_messaging::decode(m, prill_messaging::RUN_EVENT_TYPE) {
+                Ok(e) => Decoded::Run(e),
+                Err(e) => skip(&e.to_string()),
             }
         } else {
-            return skip("unexpected topic");
-        };
+            skip("unexpected topic")
+        }
+    }
 
-        // Database trouble is retried, never skipped: skipping loses data.
+    /// Database trouble is retried, never skipped: skipping loses data.
+    /// `false` only when shutting down mid-retry.
+    async fn record_with_retry(&self, results: &[&NewResult<'_>], shutdown: &CancellationToken) -> bool {
+        let owned: Vec<NewResult<'_>> = results.iter().map(|r| (*r).clone()).collect();
         loop {
-            match self.apply(&change).await {
+            match repo::record_results(&self.pool, &owned).await {
+                Ok(recorded) => {
+                    for (r, cost) in owned.iter().zip(recorded) {
+                        self.count(r, cost);
+                    }
+                    return true;
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, results = owned.len(), "could not record results; retrying");
+                    tokio::select! {
+                        () = shutdown.cancelled() => return false,
+                        () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn count(&self, r: &NewResult<'_>, cost: Option<repo::RecordedCost>) {
+        let Some(cost) = cost else {
+            metrics::counter!("prill_results_ignored_total").increment(1);
+            tracing::debug!(task_id = %r.task_id, "duplicate result, or its run was cancelled; ignored");
+            return;
+        };
+        self.dirty.mark(r.run_id);
+        metrics::counter!("prill_results_recorded_total", "outcome" => r.outcome.to_owned()).increment(1);
+        if cost.cost_micros > 0 {
+            metrics::counter!("prill_cost_micro_usd_total", "model" => cost.model, "role" => "model")
+                .increment(cost.cost_micros);
+        }
+        if cost.judge_cost_micros > 0 {
+            metrics::counter!("prill_cost_micro_usd_total", "model" => cost.judge, "role" => "judge")
+                .increment(cost.judge_cost_micros);
+        }
+    }
+
+    async fn apply_with_retry(&self, change: &Change<'_>, shutdown: &CancellationToken) -> bool {
+        loop {
+            match self.apply(change).await {
                 Ok(()) => return true,
                 Err(e) => {
                     tracing::error!(error = %e, "could not apply message; retrying");
@@ -139,25 +218,10 @@ impl ResultsConsumer {
 
     async fn apply(&self, change: &Change<'_>) -> sqlx::Result<()> {
         match change {
-            Change::Result(r) => match repo::record_result(&self.pool, r).await? {
-                Some(cost) => {
-                    self.dirty.mark(r.run_id);
-                    metrics::counter!("prill_results_recorded_total", "outcome" => r.outcome.to_owned())
-                        .increment(1);
-                    if cost.cost_micros > 0 {
-                        metrics::counter!("prill_cost_micro_usd_total", "model" => cost.model, "role" => "model")
-                            .increment(cost.cost_micros);
-                    }
-                    if cost.judge_cost_micros > 0 {
-                        metrics::counter!("prill_cost_micro_usd_total", "model" => cost.judge, "role" => "judge")
-                            .increment(cost.judge_cost_micros);
-                    }
-                }
-                None => {
-                    metrics::counter!("prill_results_ignored_total").increment(1);
-                    tracing::debug!(task_id = %r.task_id, "duplicate result, or its run was cancelled; ignored");
-                }
-            },
+            Change::Result(r) => {
+                let recorded = repo::record_results(&self.pool, std::slice::from_ref(r)).await?;
+                self.count(r, recorded.into_iter().next().flatten());
+            }
             Change::Started(s) => {
                 repo::apply_run_started(&self.pool, s).await?;
                 self.dirty.mark(s.run_id);
@@ -174,6 +238,23 @@ impl ResultsConsumer {
             }
         }
         Ok(())
+    }
+}
+
+/// What a decoded message means; `None` for one that is unusable (logged).
+fn to_change(d: &Decoded) -> Option<Change<'_>> {
+    let checked = match d {
+        Decoded::Result(r) => to_result(r).map(Change::Result),
+        Decoded::Run(e) => to_run_change(e),
+        Decoded::Control(c) => to_control(c),
+        Decoded::Skip => return None,
+    };
+    match checked {
+        Ok(c) => Some(c),
+        Err(why) => {
+            tracing::warn!(why, "skipping message");
+            None
+        }
     }
 }
 
