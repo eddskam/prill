@@ -49,8 +49,14 @@ jobs:
       - name: Self-hosting bundle and checksums
         env:
           TAG: ${{ github.ref_name }}
+        # The bundle runs the images of its own release, not whatever
+        # `latest` is (pre-releases don't move `latest`).
         run: |
-          tar -czf "dist/prill-deploy-$TAG.tar.gz" deploy/prod deploy/grafana scripts/prod-init.sh scripts/deploy.sh
+          mkdir bundle
+          cp -a --parents deploy/prod deploy/grafana scripts/prod-init.sh scripts/deploy.sh bundle/
+          sed -i "s|^PRILL_VERSION=.*|PRILL_VERSION=${TAG#v}|" bundle/deploy/prod/.env.example
+          grep -qx "PRILL_VERSION=${TAG#v}" bundle/deploy/prod/.env.example
+          tar -czf "dist/prill-deploy-$TAG.tar.gz" -C bundle deploy scripts
           cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
       - name: Publish
         env:
@@ -67,7 +73,7 @@ jobs:
 
           On first launch, give the app your Prill server's address.
 
-          **Server.** Images: \`ghcr.io/eddskam/prill-{bff,catalog,orchestrator,results,worker,mock-llm}:$v\` (amd64 and arm64). To run your own, unpack \`prill-deploy-$TAG.tar.gz\` on a machine with Docker and follow [Self-host](https://github.com/${{ github.repository }}#self-host).
+          **Server.** Images: \`ghcr.io/eddskam/prill-{bff,catalog,orchestrator,results,worker,mock-llm}:$v\` (amd64 and arm64). To run your own, unpack \`prill-deploy-$TAG.tar.gz\` on a machine with Docker and follow [Self-hosting](https://github.com/${{ github.repository }}/blob/$TAG/docs/self-hosting.md). The bundle runs the \`$v\` images.
 
           Check downloads against \`SHA256SUMS\`.
           NOTES
