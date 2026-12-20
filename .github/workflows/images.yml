@@ -1,0 +1,150 @@
+# Container images for every service, for amd64 and arm64.
+#
+# Each architecture builds on its own native runner (no QEMU: Rust under
+# emulation is 5-10x slower), pushes its images by digest, and a final job
+# joins the two into one multi-arch tag per image:
+#
+#   master       -> edge, sha-<7>
+#   v1.2.3       -> 1.2.3, 1.2, latest
+#   v1.2.3-rc.1  -> 1.2.3-rc.1
+#
+# Pull requests build amd64 only and push nothing, so a broken Dockerfile
+# fails before it merges.
+name: images
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io/${{ github.repository_owner }}/prill
+  TARGETS: catalog orchestrator results worker bff mock-llm
+
+jobs:
+  build:
+    name: build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"arch":"amd64","runner":"ubuntu-24.04"}]'
+          || '[{"arch":"amd64","runner":"ubuntu-24.04"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build
+        env:
+          ARCH: ${{ matrix.arch }}
+          PUSH: ${{ github.event_name != 'pull_request' }}
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+          REVISION: ${{ github.sha }}
+        run: |
+          # One cache scope per architecture, written from the BFF target:
+          # it holds both expensive stages (the Rust build and the web build).
+          args=(--metadata-file meta.json
+            --set "*.platform=linux/$ARCH"
+            --set "*.cache-from=type=gha,scope=prill-$ARCH"
+            --set "bff.cache-to=type=gha,scope=prill-$ARCH,mode=max")
+          for t in $TARGETS; do
+            if [[ $PUSH == true ]]; then
+              args+=(--set "$t.tags=" --set "$t.output=type=image,name=$REGISTRY-$t,push-by-digest=true,name-canonical=true,push=true")
+            else
+              args+=(--set "$t.output=type=cacheonly")
+            fi
+          done
+          docker buildx bake "${args[@]}"
+      - name: Record the digests
+        if: github.event_name != 'pull_request'
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir digests
+          for t in $TARGETS; do
+            jq -er --arg t "$t" '.[$t]["containerimage.digest"]' meta.json > "digests/$t-$ARCH"
+          done
+          head digests/*
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.arch }}
+          path: digests/
+          retention-days: 1
+
+  publish:
+    name: publish multi-arch tags
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digests-*
+          merge-multiple: true
+          path: digests
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Choose the tags
+        id: tags
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [[ $REF_TYPE == tag ]]; then
+            v=${REF_NAME#v}
+            if [[ $v == *-* ]]; then
+              tags="$v"                                  # a pre-release: only itself
+            else
+              tags="$v ${v%.*} latest"                   # 1.2.3, 1.2, latest
+            fi
+          else
+            tags="edge sha-${SHA::7}"
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "Tags: $tags"
+      - name: Join each image's architectures under its tags
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          for t in $TARGETS; do
+            args=()
+            for tag in $TAGS; do args+=(-t "$REGISTRY-$t:$tag"); done
+            docker buildx imagetools create "${args[@]}" \
+              --annotation "index:org.opencontainers.image.source=$SOURCE" \
+              --annotation "index:org.opencontainers.image.licenses=MIT" \
+              "$REGISTRY-$t@$(cat "digests/$t-amd64")" \
+              "$REGISTRY-$t@$(cat "digests/$t-arm64")"
+          done
+          for t in $TARGETS; do
+            docker buildx imagetools inspect "$REGISTRY-$t:${TAGS%% *}" | head -12
+          done

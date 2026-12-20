@@ -4,3 +4,7 @@
 .DS_Store
 /web/node_modules
 /web/dist
+
+# Production secrets (scripts/prod-init.sh)
+deploy/prod/.env
+deploy/prod/s3.json

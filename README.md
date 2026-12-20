@@ -99,8 +99,9 @@ together give exactly-once counts. See [ADR 5](docs/adr/0005-runs-outbox-and-kaf
 [ADR 9](docs/adr/0009-rate-limits-providers-judge.md) rate limits, providers,
 fair scheduling and the judge,
 [ADR 10](docs/adr/0010-ci-and-coverage.md) CI, coverage and dependency checks,
-[ADR 11](docs/adr/0011-observability.md) traces, metrics and dashboards, and
-[ADR 12](docs/adr/0012-run-comparison.md) comparing runs.
+[ADR 11](docs/adr/0011-observability.md) traces, metrics and dashboards,
+[ADR 12](docs/adr/0012-run-comparison.md) comparing runs, and
+[ADR 13](docs/adr/0013-images-and-deployment.md) images and deployment.
 
 ### Guarantees
 
@@ -205,6 +206,47 @@ traces to Jaeger and serves Prometheus metrics ([ADR 11](docs/adr/0011-observabi
 
 If your `.env` predates these settings, `make dev` lists the ones it's
 missing; copy them from `.env.example`.
+
+## Self-host
+
+Every service is published as a multi-arch image (amd64 and arm64) on
+GHCR: `ghcr.io/eddskam/prill-{bff,catalog,orchestrator,results,worker,mock-llm}`,
+tagged by release (`0.1.0`, `latest`) and `edge` for master
+([ADR 13](docs/adr/0013-images-and-deployment.md)).
+[`deploy/prod`](deploy/prod) runs all of Prill on one machine behind Caddy,
+which gets an HTTPS certificate by itself. A 4 vCPU / 8 GB server is
+plenty; idle, the whole stack uses under 1 GB.
+
+On a server with Docker and ports 80 and 443 open, from a clone of this
+repository:
+
+```bash
+scripts/prod-init.sh prill.example.com    # once: deploy/prod/.env with fresh secrets
+cd deploy/prod && docker compose up -d --wait
+```
+
+No domain? Use the server's IP with [sslip.io](https://sslip.io), such as
+`203-0-113-7.sslip.io`. The admin login is `ADMIN_EMAIL` /
+`ADMIN_PASSWORD` in `deploy/prod/.env`.
+
+- **Only Caddy is public.** The app is at `/` and read-only dashboards are
+  at `/grafana`. Jaeger and Prometheus listen on the server's loopback:
+  `ssh -L 16686:localhost:16686 -L 19090:localhost:19090 <server>`.
+- **Limits for a public demo:** members may start runs of up to 5,000
+  tasks, and 3 at a time (`ORCH_MAX_TASKS_PER_RUN`,
+  `ORCH_MAX_ACTIVE_RUNS_PER_USER`); admins aren't limited. With no provider
+  keys in `.env`, only the mock models run.
+- **Updating** is `scripts/deploy.sh <user@server> <version>` from your
+  machine: it copies the production files, pulls the images, restarts what
+  changed and waits for `/readyz`. The `deploy` workflow does the same from
+  GitHub Actions once a `production` environment has the SSH secrets (see
+  [deploy.yml](.github/workflows/deploy.yml)). A rollback is a deploy of the
+  previous version.
+
+To try it on your own machine, use `localhost` as the domain and
+`HTTP_PORT=18080`, `HTTPS_PORT=18443` in `deploy/prod/.env` (stop `make up`
+first: Jaeger and Prometheus use the same ports). `make images` builds the
+images on your machine, tagged `dev`: set `PRILL_VERSION=dev` to run them.
 
 ## Web app
 
@@ -394,5 +436,5 @@ requests whose four CI jobs pass. See [ADR 10](docs/adr/0010-ci-and-coverage.md)
 | 10 | Distributed rate limiting, real provider adapters, LLM-as-judge | ✅ |
 | 11 | CI pipeline, coverage | ✅ |
 | 12 | OpenTelemetry tracing, Grafana, run comparison | ✅ |
-| 13 | Deployment, multi-arch images, Tauri desktop builds | |
+| 13 | Deployment, multi-arch images, Tauri desktop builds | 🚧 images and deployment done |
 | 14 | Docs, benchmarks, demo | |

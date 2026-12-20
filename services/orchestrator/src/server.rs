@@ -71,6 +71,7 @@ pub async fn run(
     settings: Settings,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
+    let limits = settings.limits;
     let t = &settings.topics;
     let topics = [t.tasks.as_str(), t.results.as_str(), t.runs.as_str(), t.leases.as_str(), t.dlq.as_str()];
     prill_messaging::ensure_topics(&settings.brokers, &topics, settings.partitions, Duration::from_secs(60))
@@ -158,7 +159,7 @@ pub async fn run(
 
     let (health_reporter, health_service) = tonic_health::server::health_reporter();
     health_reporter.set_serving::<OrchestratorServiceServer<OrchestratorGrpc>>().await;
-    let service = OrchestratorGrpc::new(pool, catalog, expand_wakeup, relay_wakeup);
+    let service = OrchestratorGrpc::new(pool, catalog, expand_wakeup, relay_wakeup).with_limits(limits);
     let serve = tonic::transport::Server::builder()
         .trace_fn(prill_common::telemetry::grpc_server_span)
         .layer(prill_common::telemetry::GrpcMetricsLayer)

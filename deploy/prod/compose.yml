@@ -1,0 +1,267 @@
+# Prill in production: one machine, every service in a container, Caddy in
+# front with automatic HTTPS. Only Caddy is reachable from outside (80, 443);
+# Jaeger and Prometheus listen on the machine's loopback, for an SSH tunnel.
+#
+#   ../../scripts/prod-init.sh      # once: writes .env with fresh secrets
+#   docker compose pull && docker compose up -d --wait
+#
+# Images come from GHCR at PRILL_VERSION (a release such as 0.1.0, or edge).
+# See ADR 0013.
+name: prill-prod
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+x-app-env: &app-env
+  RUST_LOG: ${RUST_LOG:-info}
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+  KAFKA_BROKERS: redpanda:9092
+  CATALOG_URL: http://catalog:51051
+
+services:
+  caddy:
+    <<: *service
+    image: caddy:2.10.2-alpine
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    environment:
+      PRILL_DOMAIN: ${PRILL_DOMAIN:?set PRILL_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [bff, grafana]
+    mem_limit: 128m
+
+  bff:
+    <<: *service
+    image: ghcr.io/eddskam/prill-bff:${PRILL_VERSION:-latest}
+    environment:
+      <<: *app-env
+      ORCHESTRATOR_URL: http://orchestrator:51052
+      RESULTS_URL: http://results:51053
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:?run scripts/prod-init.sh}
+    depends_on:
+      redis: { condition: service_healthy }
+    mem_limit: 256m
+
+  catalog:
+    <<: *service
+    image: ghcr.io/eddskam/prill-catalog:${PRILL_VERSION:-latest}
+    environment:
+      <<: *app-env
+      CATALOG_DATABASE_URL: postgres://catalog:${CATALOG_DB_PASSWORD}@postgres:5432/catalog
+      CATALOG_REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://seaweedfs:8333
+      S3_BUCKET: prill-datasets
+      S3_REGION: us-east-1
+      S3_ACCESS_KEY: prill
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?run scripts/prod-init.sh}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?run scripts/prod-init.sh}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?run scripts/prod-init.sh}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      seaweedfs-init: { condition: service_completed_successfully }
+    mem_limit: 256m
+
+  # Two replicas, active-active: each claims work with FOR UPDATE SKIP
+  # LOCKED, so either can die without stopping runs (ADR 0005).
+  orchestrator:
+    <<: *service
+    image: ghcr.io/eddskam/prill-orchestrator:${PRILL_VERSION:-latest}
+    deploy: { replicas: 2 }
+    environment:
+      <<: *app-env
+      ORCH_DATABASE_URL: postgres://orchestrator:${ORCH_DB_PASSWORD}@postgres:5432/orchestrator
+      ORCH_REDIS_URL: redis://redis:6379
+      ORCH_MAX_TASKS_PER_RUN: ${ORCH_MAX_TASKS_PER_RUN:-5000}
+      ORCH_MAX_ACTIVE_RUNS_PER_USER: ${ORCH_MAX_ACTIVE_RUNS_PER_USER:-3}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redpanda: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    mem_limit: 256m
+
+  results:
+    <<: *service
+    image: ghcr.io/eddskam/prill-results:${PRILL_VERSION:-latest}
+    environment:
+      <<: *app-env
+      RESULTS_DATABASE_URL: postgres://results:${RESULTS_DB_PASSWORD}@postgres:5432/results
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres: { condition: service_healthy }
+      redpanda: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    mem_limit: 256m
+
+  worker:
+    <<: *service
+    image: ghcr.io/eddskam/prill-worker:${PRILL_VERSION:-latest}
+    deploy: { replicas: 2 }
+    environment:
+      <<: *app-env
+      MOCK_LLM_URL: http://mock-llm:8090
+      WORKER_REDIS_URL: redis://redis:6379
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-32}
+      # Real providers: leave unset on a public demo, so nobody can spend
+      # your money. A model runs only on Workers that have its key.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    depends_on:
+      redpanda: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    mem_limit: 256m
+
+  mock-llm:
+    <<: *service
+    image: ghcr.io/eddskam/prill-mock-llm:${PRILL_VERSION:-latest}
+    environment:
+      MOCK_ACCURACY: "0.8"
+    mem_limit: 128m
+
+  postgres:
+    <<: *service
+    image: postgres:16.6-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/prod-init.sh}
+      CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD}
+      ORCH_DB_PASSWORD: ${ORCH_DB_PASSWORD}
+      RESULTS_DB_PASSWORD: ${RESULTS_DB_PASSWORD}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d results"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    mem_limit: 1g
+
+  # Single node. dev-container mode skips fsync: a crash of the machine can
+  # lose the last moments of messages, which leases and redelivery already
+  # recover from (tasks are re-sent; results are recorded once).
+  redpanda:
+    <<: *service
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=1G
+      - --default-log-level=warn
+      - --kafka-addr=internal://0.0.0.0:9092
+      - --advertise-kafka-addr=internal://redpanda:9092
+    volumes: ["redpanda-data:/var/lib/redpanda/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    mem_limit: 1536m
+
+  redis:
+    <<: *service
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "192mb"]
+    volumes: ["redis-data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+
+  seaweedfs:
+    <<: *service
+    image: chrislusf/seaweedfs:3.80
+    command: >
+      server -dir=/data -ip=seaweedfs -ip.bind=0.0.0.0
+      -master.volumeSizeLimitMB=256 -volume.max=0
+      -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+    volumes:
+      - seaweed-data:/data
+      - ./s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9333/cluster/status && wget -q -O /dev/null http://localhost:8333/status"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    mem_limit: 512m
+
+  seaweedfs-init:
+    image: chrislusf/seaweedfs:3.80
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - echo 's3.bucket.create -name prill-datasets' | weed shell -master=seaweedfs:9333
+    depends_on:
+      seaweedfs: { condition: service_healthy }
+    restart: "no"
+
+  jaeger:
+    <<: *service
+    image: jaegertracing/jaeger:2.23.0
+    command: ["--config", "/etc/jaeger/config.yml"]
+    volumes: ["./jaeger.yml:/etc/jaeger/config.yml:ro"]
+    ports: ["127.0.0.1:16686:16686"]
+    mem_limit: 768m
+
+  prometheus:
+    <<: *service
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
+    ports: ["127.0.0.1:19090:9090"]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9090/-/ready || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+
+  # Read-only dashboards at https://<domain>/grafana, open to anyone. They
+  # show only totals and rates, never anyone's prompts or results.
+  grafana:
+    <<: *service
+    image: grafana/grafana:13.3.3
+    environment:
+      GF_SERVER_ROOT_URL: https://${PRILL_DOMAIN}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run scripts/prod-init.sh}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/prill-overview.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      prometheus: { condition: service_healthy }
+    mem_limit: 256m
+
+volumes:
+  caddy-data:
+  caddy-config:
+  pg-data:
+  redpanda-data:
+  redis-data:
+  seaweed-data:
+  prometheus-data:
+  grafana-data:

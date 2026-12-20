@@ -15,6 +15,7 @@ use tokio::sync::Notify;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
+use crate::config::Limits;
 use crate::error::{OrchError, Result};
 use crate::model::{self, Caller, RunStatus};
 use crate::repo::{self, NewRun, NewRunModel, RunModelRow, RunRow};
@@ -31,6 +32,7 @@ pub struct OrchestratorGrpc {
     expand_wakeup: Arc<Notify>,
     /// Wakes the outbox relay when there is something to send at once.
     relay_wakeup: Arc<Notify>,
+    limits: Limits,
 }
 
 impl OrchestratorGrpc {
@@ -40,7 +42,42 @@ impl OrchestratorGrpc {
         expand_wakeup: Arc<Notify>,
         relay_wakeup: Arc<Notify>,
     ) -> Self {
-        Self { pool, catalog, expand_wakeup, relay_wakeup }
+        Self { pool, catalog, expand_wakeup, relay_wakeup, limits: Limits::default() }
+    }
+
+    /// Caps what members may start (see [`Limits`]).
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Refuses a member's new run while they have too many unfinished ones.
+    /// A soft cap: two runs started at the same instant may both get in.
+    async fn check_active_runs(&self, caller: Caller) -> Result<()> {
+        let Some(max) = self.limits.max_active_runs_per_user else { return Ok(()) };
+        if caller.role == model::Role::Admin {
+            return Ok(());
+        }
+        let active = repo::unfinished_runs_of(&self.pool, caller.user_id).await?;
+        if active >= i64::from(max) {
+            return Err(OrchError::FailedPrecondition(format!(
+                "you have {active} runs in progress, the most this server allows; \
+                 wait for one to finish, or cancel one"
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_run_size(&self, caller: Caller, samples: u32, models: usize) -> Result<()> {
+        let Some(max) = self.limits.max_tasks_per_run else { return Ok(()) };
+        let tasks = u64::from(samples) * models as u64;
+        if caller.role != model::Role::Admin && tasks > u64::from(max) {
+            return Err(OrchError::invalid(format!(
+                "this run would have {tasks} tasks ({samples} samples × {models} models); \
+                 this server allows at most {max} per run"
+            )));
+        }
+        Ok(())
     }
 
     async fn create_run(&self, r: pb::CreateRunRequest) -> Result<pb::Run> {
@@ -56,6 +93,8 @@ impl OrchestratorGrpc {
             }
             n => n,
         };
+
+        self.check_active_runs(caller).await?;
 
         // The Catalog checks the caller may read the eval (and its dataset).
         let snapshot = self
@@ -73,6 +112,7 @@ impl OrchestratorGrpc {
         let eval = snapshot.eval.ok_or_else(incomplete)?;
         let version = snapshot.eval_version.ok_or_else(incomplete)?;
         let dataset = snapshot.dataset_version.ok_or_else(incomplete)?;
+        self.check_run_size(caller, dataset.sample_count, model_ids.len())?;
 
         let scorer_type =
             cat::ScorerType::try_from(version.scorer_type).unwrap_or(cat::ScorerType::Unspecified);
@@ -202,6 +242,7 @@ impl OrchestratorGrpc {
         if errored.is_empty() {
             return Err(OrchError::FailedPrecondition("the run has no errored tasks to re-run".into()));
         }
+        self.check_active_runs(caller).await?;
         // Models must still be enabled; the run keeps the original's prices.
         let mut checked = HashSet::new();
         for t in &errored {

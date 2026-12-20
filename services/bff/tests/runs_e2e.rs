@@ -388,9 +388,17 @@ async fn a_run_is_watched_live_and_its_results_read_back() {
     assert!(["cancelling", "cancelled"].contains(&cancelling["status"].as_str().unwrap()), "{cancelling}");
     let events = watcher.rest().await;
     assert_eq!(events.last().unwrap(), &("end".to_owned(), json!({"state": "cancelled"})));
-    let detail: Value =
-        http.get(api(&format!("/runs/{stuck_id}"))).send().await.unwrap().json().await.unwrap();
-    assert_eq!(detail["status"], "cancelled");
+    // Results (which ends the stream) and the Orchestrator (which owns the
+    // run's status) read the cancellation from Kafka separately, so the run
+    // may still say "cancelling" for a moment after the stream ends.
+    let detail = eventually(Duration::from_secs(10), "the run to be cancelled", || {
+        let (http, url) = (http.clone(), api(&format!("/runs/{stuck_id}")));
+        async move {
+            let d: Value = http.get(url).send().await.ok()?.json().await.ok()?;
+            (d["status"] == "cancelled").then_some(d)
+        }
+    })
+    .await;
     assert_eq!((detail["succeeded"].as_u64(), detail["cancelled"].as_u64()), (Some(0), Some(10)));
     // Cancelled tasks aren't errors: nothing to re-run.
     let res = http.post(api(&format!("/runs/{stuck_id}/rerun-errors"))).send().await.unwrap();

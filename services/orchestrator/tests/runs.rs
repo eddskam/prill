@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use orchestrator::config::Settings;
+use orchestrator::config::{Limits, Settings};
 use orchestrator::expander::Expander;
 use orchestrator::repo;
 use orchestrator::service::OrchestratorGrpc;
@@ -309,6 +309,47 @@ async fn interrupted_expansion_resumes_without_duplicates() {
         "every task, once, waiting for the relay"
     );
     assert!(repo::claim_run_to_expand(&pool).await.unwrap().is_none(), "nothing left to expand");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn members_are_held_to_the_servers_run_limits() {
+    let pg = TestPostgres::start().await;
+    let catalog = TestCatalog::start(&pg.url("postgres")).await;
+    let pool = orchestrator_db(&pg).await;
+    let svc = OrchestratorGrpc::new(
+        pool.clone(),
+        catalog.client(),
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+    )
+    .with_limits(Limits { max_tasks_per_run: Some(10), max_active_runs_per_user: Some(2) });
+
+    let owner = catalog.member("owner@example.com").await;
+    let (admin, _) = catalog.admin().await;
+    let (m1, m2) = (catalog.mock_model(&admin, "mock-a").await, catalog.mock_model(&admin, "mock-b").await);
+    let dataset = catalog.upload(&owner, "arithmetic", &arithmetic_jsonl(6)).await;
+    let eval = catalog.eval(&owner, &dataset.id, "{{input}}", cat::ScorerType::ExactMatch, "").await;
+    let start = |caller: &cat::Caller, models: &[&cat::ProviderModel]| {
+        let (svc, req) = (svc.clone(), create_run(caller, &eval.eval_id, models));
+        async move { svc.create_run(Request::new(req)).await }
+    };
+
+    // 6 samples × 2 models = 12 tasks, over the 10 allowed; one model fits.
+    let err = start(&owner, &[&m1, &m2]).await.unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument);
+    assert!(err.message().contains("at most 10"), "{}", err.message());
+    start(&owner, &[&m1]).await.unwrap();
+    start(&owner, &[&m2]).await.unwrap();
+
+    // Two runs in progress: a third waits until one finishes or is cancelled.
+    let err = start(&owner, &[&m1]).await.unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert!(err.message().contains("2 runs in progress"), "{}", err.message());
+
+    // Admins aren't limited.
+    start(&admin, &[&m1, &m2]).await.unwrap();
+    start(&admin, &[&m1, &m2]).await.unwrap();
+    start(&admin, &[&m1, &m2]).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

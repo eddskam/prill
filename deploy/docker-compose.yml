@@ -1,5 +1,6 @@
 # Local infrastructure for Prill. Services (catalog, bff, ...) run on the
-# host with `cargo run` during development; they get containers on Day 13.
+# host with `cargo run` during development. Production runs them in
+# containers too: see deploy/prod.
 # Jaeger, Prometheus and Grafana watch those services (see ADR 0011).
 name: prill
 
@@ -112,7 +113,7 @@ services:
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
-    # The services run on the host (until Day 13).
+    # In development the services run on the host.
     extra_hosts: ["host.docker.internal:host-gateway"]
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9090/-/ready || exit 1"]

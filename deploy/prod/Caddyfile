@@ -1,0 +1,21 @@
+# The only public entry point. Caddy gets and renews a certificate for
+# PRILL_DOMAIN by itself (for "localhost", from its own local CA).
+{$PRILL_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	handle /grafana* {
+		reverse_proxy grafana:3000
+	}
+
+	# The web app and the API. SSE responses are flushed as they arrive.
+	handle {
+		reverse_proxy bff:8000
+	}
+}
