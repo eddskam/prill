@@ -34,12 +34,7 @@ flowchart TB
   W -->|Messages / Chat Completions| P["Anthropic · OpenAI · Ollama"]
   W <-->|shared rate limits, cancel flags| R
   CAT -->|model limits| R
-  subgraph obs [Observability]
-    J["Jaeger<br/>traces (OTLP)"]
-    PR["Prometheus"] --> G["Grafana"]
-  end
-  BFF & CAT & ORC & RES & W -.->|OTLP| J
-  PR -.->|scrape /metrics| BFF & CAT & ORC & RES & W
+  OBS["Observability<br/>every service sends traces (OTLP) to Jaeger<br/>and serves /metrics to Prometheus → Grafana"]
 ```
 
 Locally, `make up` runs the infrastructure and `make dev` the services, with
