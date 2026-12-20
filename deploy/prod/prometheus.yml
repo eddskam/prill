@@ -1,0 +1,22 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  # Each name resolves to every replica, so both Orchestrators and both
+  # Workers are scraped. ("service" is already a label of the metrics
+  # themselves, so the target's name goes in "app".)
+  - job_name: prill
+    dns_sd_configs:
+      - { names: [bff], type: A, port: 9101 }
+      - { names: [catalog], type: A, port: 9102 }
+      - { names: [orchestrator], type: A, port: 9103 }
+      - { names: [results], type: A, port: 9104 }
+      - { names: [worker], type: A, port: 9105 }
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: app
+
+  - job_name: redpanda
+    metrics_path: /public_metrics
+    static_configs:
+      - targets: ["redpanda:9644"]

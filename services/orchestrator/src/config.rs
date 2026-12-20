@@ -56,6 +56,35 @@ pub struct Config {
     /// Attempts per task before it is dead-lettered.
     #[arg(long, env = "ORCH_MAX_ATTEMPTS", default_value_t = 3)]
     pub max_attempts: u32,
+
+    /// Most tasks (samples × models) a member's run may have; admins are
+    /// exempt. 0: no limit. For a public demo, so one visitor can't queue
+    /// hours of work.
+    #[arg(long, env = "ORCH_MAX_TASKS_PER_RUN", default_value_t = 0)]
+    pub max_tasks_per_run: u32,
+
+    /// Most unfinished runs a member may have at once; admins are exempt.
+    /// 0: no limit.
+    #[arg(long, env = "ORCH_MAX_ACTIVE_RUNS_PER_USER", default_value_t = 0)]
+    pub max_active_runs_per_user: u32,
+}
+
+/// Caps on what members may start, for a server open to the public. Admins
+/// are never limited. `None` means no limit.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Limits {
+    pub max_tasks_per_run: Option<u32>,
+    pub max_active_runs_per_user: Option<u32>,
+}
+
+impl From<&Config> for Limits {
+    fn from(c: &Config) -> Self {
+        let cap = |n: u32| (n > 0).then_some(n);
+        Limits {
+            max_tasks_per_run: cap(c.max_tasks_per_run),
+            max_active_runs_per_user: cap(c.max_active_runs_per_user),
+        }
+    }
 }
 
 /// Runtime knobs, separate from `Config` so tests can build them directly.
@@ -79,6 +108,8 @@ pub struct Settings {
     pub sweep_interval: Duration,
     /// Attempts per task before it is dead-lettered.
     pub max_attempts: u32,
+    /// Caps on what members may start.
+    pub limits: Limits,
 }
 
 impl Settings {
@@ -97,6 +128,7 @@ impl Settings {
             lease: Duration::from_secs(60),
             sweep_interval: Duration::from_secs(5),
             max_attempts: 3,
+            limits: Limits::default(),
         }
     }
 }
@@ -110,6 +142,7 @@ impl From<&Config> for Settings {
             redis_url: (!c.redis_url.is_empty()).then(|| c.redis_url.clone()),
             lease: Duration::from_secs(c.lease_secs.max(1)),
             max_attempts: c.max_attempts.max(1),
+            limits: Limits::from(c),
             ..Settings::new(&c.catalog_url, &c.kafka_brokers)
         }
     }

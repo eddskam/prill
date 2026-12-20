@@ -1,0 +1,61 @@
+# Deploys a version to the production server with scripts/deploy.sh.
+# Runs by hand (Actions -> deploy -> Run workflow), or from the release
+# workflow. Needs a GitHub environment named "production" with:
+#   secrets DEPLOY_SSH_KEY (a key only for deploys), DEPLOY_KNOWN_HOSTS
+#           (`ssh-keyscan <host>`), DEPLOY_TARGET (user@host)
+# Without them the job says so and does nothing.
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Image tag to deploy (0.1.0, edge, ...)"
+        required: true
+        default: edge
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check the environment is set up
+        id: ready
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          TARGET: ${{ secrets.DEPLOY_TARGET }}
+        run: |
+          if [[ -z $KEY || -z $TARGET ]]; then
+            echo "::notice::No production server configured (DEPLOY_SSH_KEY, DEPLOY_TARGET); nothing deployed."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.ready.outputs.ok == 'true'
+        name: Deploy
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TARGET: ${{ secrets.DEPLOY_TARGET }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host *\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n' > ~/.ssh/config
+          scripts/deploy.sh "$TARGET" "$VERSION"

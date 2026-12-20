@@ -10,7 +10,7 @@ RESULTS_DB ?= postgres://results:results_dev@localhost:15432/results
 export
 
 .DEFAULT_GOAL := help
-.PHONY: help setup up down nuke ps logs migrate sqlx-prepare sqlx-check build test coverage deny lint fmt fmt-check dev run-catalog run-orchestrator run-worker run-results run-mock-llm run-bff smoke chaos web-install web-dev web-test web-lint web-build web-types e2e
+.PHONY: help setup up down nuke ps logs migrate sqlx-prepare sqlx-check build test coverage deny lint fmt fmt-check dev run-catalog run-orchestrator run-worker run-results run-mock-llm run-bff smoke chaos web-install web-dev web-test web-lint web-build web-types e2e images
 
 help: ## List commands
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' Makefile | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -124,6 +124,9 @@ web-test: web/node_modules ## Run the web app's component tests
 
 web-lint: web/node_modules ## Type-check, lint and format-check the web app
 	cd web && npm run lint
+
+images: ## Build every service image for this machine, tagged ghcr.io/eddskam/prill-*:dev
+	REGISTRY=ghcr.io/eddskam/prill TAGS=dev docker buildx bake --load
 
 web-build: web/node_modules ## Build the web app into web/dist (BFF_WEB_DIR=web/dist serves it from the BFF)
 	cd web && npm run build

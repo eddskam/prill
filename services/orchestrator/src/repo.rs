@@ -897,3 +897,14 @@ pub async fn insert_rerun(
     tx.commit().await?;
     Ok(row)
 }
+
+/// A member's runs that haven't reached a final status.
+pub async fn unfinished_runs_of(pool: &PgPool, owner_id: Uuid) -> sqlx::Result<i64> {
+    sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM runs
+           WHERE owner_id = $1 AND status IN ('pending', 'expanding', 'running', 'cancelling')"#,
+        owner_id
+    )
+    .fetch_one(pool)
+    .await
+}

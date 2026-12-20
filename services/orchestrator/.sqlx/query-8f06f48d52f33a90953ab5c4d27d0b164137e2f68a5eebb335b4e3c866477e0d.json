@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM runs\n           WHERE owner_id = $1 AND status IN ('pending', 'expanding', 'running', 'cancelling')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8f06f48d52f33a90953ab5c4d27d0b164137e2f68a5eebb335b4e3c866477e0d"
+}
