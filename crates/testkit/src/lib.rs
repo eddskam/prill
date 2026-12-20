@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use prill_common::telemetry::TracedChannel;
 use prill_proto::catalog::v1 as pb;
 use prill_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
 use testcontainers_modules::postgres::Postgres;
@@ -99,7 +100,7 @@ pub fn free_port() -> u16 {
 /// in-memory object store.
 pub struct TestCatalog {
     pub url: String,
-    pub client: CatalogServiceClient<Channel>,
+    pub client: CatalogServiceClient<TracedChannel>,
     pub pool: sqlx::PgPool,
 }
 
@@ -115,11 +116,13 @@ impl TestCatalog {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         tokio::spawn(catalog::server::serve(listener, service, std::future::pending()));
-        let client = CatalogServiceClient::connect(url.clone()).await.expect("connect catalog");
+        let channel =
+            Channel::from_shared(url.clone()).expect("url").connect().await.expect("connect catalog");
+        let client = CatalogServiceClient::new(prill_common::telemetry::traced(channel));
         TestCatalog { url, client, pool }
     }
 
-    pub fn client(&self) -> CatalogServiceClient<Channel> {
+    pub fn client(&self) -> CatalogServiceClient<TracedChannel> {
         self.client.clone()
     }
 

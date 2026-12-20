@@ -2,6 +2,10 @@
 //! topic setup, and a small protobuf envelope (payload plus `ce-type` and
 //! `ce-specversion` headers, after CloudEvents' binary mode).
 //!
+//! Every message also carries the W3C `traceparent` of the span it was
+//! published in, so a consumer's work joins the producer's trace (see
+//! [`traceparent`]).
+//!
 //! Delivery is at-least-once everywhere: producers wait for every in-sync
 //! replica (`acks=all`, idempotent), and consumers store an offset only after
 //! the message has been fully handled.
@@ -43,6 +47,9 @@ pub const TASK_CLAIM_TYPE: &str = "prill.events.v1.TaskClaim";
 pub const DLQ_REASON_HEADER: &str = "prill-dlq-reason";
 /// Header on dead-lettered tasks: how many attempts were made.
 pub const DLQ_ATTEMPTS_HEADER: &str = "prill-dlq-attempts";
+
+/// Header carrying the publisher's trace context.
+pub const TRACEPARENT_HEADER: &str = prill_common::telemetry::TRACEPARENT;
 
 const TYPE_HEADER: &str = "ce-type";
 const VERSION_HEADER: &str = "ce-specversion";
@@ -162,7 +169,8 @@ pub fn publish<M: prost::Message>(
     publish_with_headers(producer, topic, key, event_type, event, &[])
 }
 
-/// [`publish`], with extra headers (e.g. a dead-letter reason).
+/// [`publish`], with extra headers (e.g. a dead-letter reason). The current
+/// span's trace context goes along as a `traceparent` header.
 pub fn publish_with_headers<M: prost::Message>(
     producer: &FutureProducer,
     topic: &str,
@@ -177,6 +185,9 @@ pub fn publish_with_headers<M: prost::Message>(
         .insert(Header { key: VERSION_HEADER, value: Some(SCHEMA_VERSION) });
     for (key, value) in extra {
         headers = headers.insert(Header { key, value: Some(*value) });
+    }
+    if let Some(tp) = prill_common::telemetry::traceparent() {
+        headers = headers.insert(Header { key: TRACEPARENT_HEADER, value: Some(&tp) });
     }
     let record = FutureRecord::to(topic).key(key).payload(&payload).headers(headers);
     producer.send_result(record).map_err(|(e, _)| Error::Kafka(e))
@@ -199,6 +210,33 @@ pub fn header(msg: &BorrowedMessage<'_>, name: &str) -> Option<String> {
             .and_then(|x| x.value)
             .map(|v| String::from_utf8_lossy(v).into_owned())
     })
+}
+
+/// The trace context the message was published in, if it was traced: pass
+/// it to `prill_common::telemetry::set_parent` to continue that trace.
+pub fn traceparent(msg: &BorrowedMessage<'_>) -> Option<String> {
+    header(msg, TRACEPARENT_HEADER)
+}
+
+/// The span for handling `msg`, as a child of the span it was published
+/// in. Consumers continue traces but never start them: a message published
+/// outside any trace gets no span.
+pub fn consume_span(msg: &BorrowedMessage<'_>, operation: &str) -> tracing::Span {
+    let Some(tp) = traceparent(msg) else {
+        return tracing::Span::none();
+    };
+    let span = tracing::info_span!(
+        "consume",
+        otel.name = %format!("{} {operation}", msg.topic()),
+        otel.kind = "consumer",
+        messaging.system = "kafka",
+        messaging.destination.name = %msg.topic(),
+        messaging.kafka.partition = msg.partition(),
+        messaging.kafka.offset = msg.offset(),
+        trace_id = tracing::field::Empty,
+    );
+    prill_common::telemetry::set_parent(&span, &tp);
+    span
 }
 
 /// The message's `ce-type`, for topics that carry more than one type.

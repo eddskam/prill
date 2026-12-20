@@ -21,6 +21,7 @@ use prill_proto::catalog::v1 as cat;
 use prill_proto::events::v1 as ev;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::model;
@@ -54,7 +55,8 @@ impl ResultsConsumer {
             };
             match msg {
                 Ok(m) => {
-                    if self.handle(&m, &shutdown).await
+                    let span = prill_messaging::consume_span(&m, "record");
+                    if self.handle(&m, &shutdown).instrument(span).await
                         && let Err(e) = self.consumer.store_offset_from_message(&m)
                     {
                         tracing::warn!(error = %e, "could not store offset");
@@ -137,13 +139,25 @@ impl ResultsConsumer {
 
     async fn apply(&self, change: &Change<'_>) -> sqlx::Result<()> {
         match change {
-            Change::Result(r) => {
-                if repo::record_result(&self.pool, r).await? {
+            Change::Result(r) => match repo::record_result(&self.pool, r).await? {
+                Some(cost) => {
                     self.dirty.mark(r.run_id);
-                } else {
+                    metrics::counter!("prill_results_recorded_total", "outcome" => r.outcome.to_owned())
+                        .increment(1);
+                    if cost.cost_micros > 0 {
+                        metrics::counter!("prill_cost_micro_usd_total", "model" => cost.model, "role" => "model")
+                            .increment(cost.cost_micros);
+                    }
+                    if cost.judge_cost_micros > 0 {
+                        metrics::counter!("prill_cost_micro_usd_total", "model" => cost.judge, "role" => "judge")
+                            .increment(cost.judge_cost_micros);
+                    }
+                }
+                None => {
+                    metrics::counter!("prill_results_ignored_total").increment(1);
                     tracing::debug!(task_id = %r.task_id, "duplicate result, or its run was cancelled; ignored");
                 }
-            }
+            },
             Change::Started(s) => {
                 repo::apply_run_started(&self.pool, s).await?;
                 self.dirty.mark(s.run_id);

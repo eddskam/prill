@@ -15,10 +15,11 @@ axum-extra = { version = "0.12.6", features = ["cookie"] }
 bytes = "1.12.2"
 chrono = { version = "0.4.46", default-features = false, features = ["std", "clock", "serde"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
+metrics = "0.25.1"
 prill-common = { version = "0.1.0", path = "../../crates/common" }
 prill-evalkit = { version = "0.1.0", path = "../../crates/evalkit" }
 prill-proto = { version = "0.1.0", path = "../../crates/proto" }
-jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 prost = "0.14.6"
 redis = { version = "1.8.5", default-features = false, features = ["tokio-comp"] }
 serde = { version = "1.0.230", features = ["derive"] }

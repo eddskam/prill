@@ -19,6 +19,7 @@ use prill_proto::events::v1 as ev;
 use sqlx::PgPool;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::repo::{self, Recorded, TaskOutcome};
@@ -41,7 +42,8 @@ impl ResultsConsumer {
             };
             match msg {
                 Ok(m) => {
-                    if self.handle(&m, &shutdown).await
+                    let span = prill_messaging::consume_span(&m, "advance task");
+                    if self.handle(&m, &shutdown).instrument(span).await
                         && let Err(e) = self.consumer.store_offset_from_message(&m)
                     {
                         tracing::warn!(error = %e, "could not store result offset");

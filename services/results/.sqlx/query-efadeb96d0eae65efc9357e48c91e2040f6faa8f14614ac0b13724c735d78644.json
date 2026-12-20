@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE runs SET updated_at = now() WHERE id = $1\n           RETURNING judge_display_name, judge_price_in_micros_per_mtok, judge_price_out_micros_per_mtok",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "judge_display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "judge_display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "judge_price_in_micros_per_mtok",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "judge_price_in_micros_per_mtok"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "judge_price_out_micros_per_mtok",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "judge_price_out_micros_per_mtok"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "efadeb96d0eae65efc9357e48c91e2040f6faa8f14614ac0b13724c735d78644"
+}

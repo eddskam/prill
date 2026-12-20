@@ -44,6 +44,7 @@ impl Stack {
 
         let cfg = bff::config::Config {
             http_addr: "127.0.0.1:0".parse().unwrap(),
+            metrics_addr: None,
             catalog_url: format!("http://{grpc_addr}"),
             // No Orchestrator in this stack: readiness reports it as down.
             orchestrator_url: "http://127.0.0.1:9".into(),

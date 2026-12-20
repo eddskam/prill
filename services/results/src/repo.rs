@@ -166,7 +166,19 @@ pub struct NewResult<'a> {
 /// Records a task's result and bumps its model's counters, once. Returns
 /// `false` for a task that already has a result (a redelivery, or a later
 /// attempt), or whose run was closed by a cancellation: nothing changes.
-pub async fn record_result(pool: &PgPool, r: &NewResult<'_>) -> sqlx::Result<bool> {
+/// What recording a result cost, by the prices the run fixed (zero until
+/// its `RunStarted` arrives), for metrics.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordedCost {
+    pub model: String,
+    pub cost_micros: u64,
+    pub judge: String,
+    pub judge_cost_micros: u64,
+}
+
+/// Records a result once. `None` for a duplicate, or a result of a run
+/// that was cancelled.
+pub async fn record_result(pool: &PgPool, r: &NewResult<'_>) -> sqlx::Result<Option<RecordedCost>> {
     let mut tx = pool.begin().await?;
     // The run and model may not be known yet (RunStarted still on its way).
     sqlx::query!("INSERT INTO runs (id) VALUES ($1) ON CONFLICT DO NOTHING", r.run_id)
@@ -176,7 +188,7 @@ pub async fn record_result(pool: &PgPool, r: &NewResult<'_>) -> sqlx::Result<boo
         .fetch_one(&mut *tx)
         .await?;
     if closed {
-        return Ok(false);
+        return Ok(None);
     }
     sqlx::query!(
         "INSERT INTO run_models (run_id, provider_model_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
@@ -221,19 +233,20 @@ pub async fn record_result(pool: &PgPool, r: &NewResult<'_>) -> sqlx::Result<boo
     .await?
     .is_some();
     if !inserted {
-        return Ok(false);
+        return Ok(None);
     }
     let (passed, failed, errored) = match r.outcome {
         "passed" => (1, 0, 0),
         "failed" => (0, 1, 0),
         _ => (0, 0, 1),
     };
-    sqlx::query!(
+    let model = sqlx::query!(
         r#"UPDATE run_models SET
              passed = passed + $3, failed = failed + $4, errored = errored + $5,
              score_sum = score_sum + $6, input_tokens = input_tokens + $7, output_tokens = output_tokens + $8,
              judge_input_tokens = judge_input_tokens + $9, judge_output_tokens = judge_output_tokens + $10
-           WHERE run_id = $1 AND provider_model_id = $2"#,
+           WHERE run_id = $1 AND provider_model_id = $2
+           RETURNING display_name, price_in_micros_per_mtok, price_out_micros_per_mtok"#,
         r.run_id,
         r.provider_model_id,
         passed,
@@ -245,11 +258,40 @@ pub async fn record_result(pool: &PgPool, r: &NewResult<'_>) -> sqlx::Result<boo
         i64::from(r.judge_input_tokens),
         i64::from(r.judge_output_tokens),
     )
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
-    sqlx::query!("UPDATE runs SET updated_at = now() WHERE id = $1", r.run_id).execute(&mut *tx).await?;
+    let run = sqlx::query!(
+        r#"UPDATE runs SET updated_at = now() WHERE id = $1
+           RETURNING judge_display_name, judge_price_in_micros_per_mtok, judge_price_out_micros_per_mtok"#,
+        r.run_id
+    )
+    .fetch_one(&mut *tx)
+    .await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(Some(RecordedCost {
+        model: model.display_name.unwrap_or_default(),
+        cost_micros: cost_micros(
+            r.input_tokens,
+            r.output_tokens,
+            model.price_in_micros_per_mtok,
+            model.price_out_micros_per_mtok,
+        ),
+        judge: run.judge_display_name.unwrap_or_default(),
+        judge_cost_micros: cost_micros(
+            r.judge_input_tokens,
+            r.judge_output_tokens,
+            run.judge_price_in_micros_per_mtok,
+            run.judge_price_out_micros_per_mtok,
+        ),
+    }))
+}
+
+/// Micro-USD for some tokens at per-million-token prices (in micro-USD).
+fn cost_micros(input: i32, output: i32, price_in: i64, price_out: i64) -> u64 {
+    let micros = (i128::from(input.max(0)) * i128::from(price_in.max(0))
+        + i128::from(output.max(0)) * i128::from(price_out.max(0)))
+        / 1_000_000;
+    u64::try_from(micros).unwrap_or(u64::MAX)
 }
 
 // ---------- reads ----------
@@ -448,4 +490,18 @@ pub async fn list_results(
     )
     .fetch_all(db)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cost_micros;
+
+    #[test]
+    fn cost_is_tokens_times_price_per_million() {
+        // 1,000 in at $3/MTok + 500 out at $15/MTok = $0.003 + $0.0075.
+        assert_eq!(cost_micros(1_000, 500, 3_000_000, 15_000_000), 10_500);
+        assert_eq!(cost_micros(1_000, 500, 0, 0), 0);
+        // Negative inputs (never sent, but i32 allows them) cost nothing.
+        assert_eq!(cost_micros(-5, -5, 3_000_000, 15_000_000), 0);
+    }
 }

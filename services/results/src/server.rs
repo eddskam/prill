@@ -38,6 +38,8 @@ pub async fn run(
     settings: Settings,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
+    // Charts as zero, not "no data", until the first duplicate arrives.
+    metrics::counter!("prill_results_ignored_total").absolute(0);
     let topics = [settings.topics.results.as_str(), settings.topics.runs.as_str()];
     prill_messaging::ensure_topics(&settings.brokers, &topics, settings.partitions, Duration::from_secs(60))
         .await
@@ -74,6 +76,8 @@ pub async fn run(
     let (health_reporter, health_service) = tonic_health::server::health_reporter();
     health_reporter.set_serving::<ResultsServiceServer<ResultsGrpc>>().await;
     let serve = tonic::transport::Server::builder()
+        .trace_fn(prill_common::telemetry::grpc_server_span)
+        .layer(prill_common::telemetry::GrpcMetricsLayer)
         .add_service(health_service)
         .add_service(ResultsServiceServer::new(ResultsGrpc::new(pool)))
         .serve_with_incoming_shutdown(TcpListenerStream::new(listener), shutdown.clone().cancelled_owned());

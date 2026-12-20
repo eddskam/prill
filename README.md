@@ -97,8 +97,9 @@ together give exactly-once counts. See [ADR 5](docs/adr/0005-runs-outbox-and-kaf
 [ADR 7](docs/adr/0007-web-app.md) the web app,
 [ADR 8](docs/adr/0008-failure-handling.md) failure handling, and
 [ADR 9](docs/adr/0009-rate-limits-providers-judge.md) rate limits, providers,
-fair scheduling and the judge, and
-[ADR 10](docs/adr/0010-ci-and-coverage.md) CI, coverage and dependency checks.
+fair scheduling and the judge,
+[ADR 10](docs/adr/0010-ci-and-coverage.md) CI, coverage and dependency checks, and
+[ADR 11](docs/adr/0011-observability.md) traces, metrics and dashboards.
 
 ### Guarantees
 
@@ -142,7 +143,7 @@ Prerequisites: Rust (pinned by `rust-toolchain.toml`), Docker, Node 24
 
 ```bash
 make setup        # .env, the Cargo tools (sqlx-cli, nextest, llvm-cov, deny), the web app's npm packages
-make up           # Postgres, Redpanda (+ console on :18080), Redis, SeaweedFS
+make up           # Postgres, Redpanda (+ console on :18080), Redis, SeaweedFS, Jaeger, Prometheus, Grafana
 make dev          # all six services plus the web app; Ctrl-C stops them all
 ```
 
@@ -152,8 +153,9 @@ against the mock models. To add or price models, sign in as the seeded admin
 (`ADMIN_EMAIL` / `ADMIN_PASSWORD` in `.env`).
 
 Prill's containers publish uncommon host ports (Postgres 15432, Redis
-16379, Kafka 29092, Redpanda Console 18080, SeaweedFS 8333; gRPC services on
-51051–51053), so it runs alongside other projects using the defaults. If
+16379, Kafka 29092, Redpanda Console 18080, SeaweedFS 8333, Jaeger 16686 and
+OTLP 14317, Prometheus 19090, Grafana 13000; gRPC services on 51051–51053,
+metrics on 9101–9105), so it runs alongside other projects using the defaults. If
 something else holds one of them anyway, `make dev` says what and stops.
 
 ### Real models
@@ -183,6 +185,25 @@ tabs. Start `make run-worker` in several tabs to watch Workers share the
 load. Watch the topics in the Redpanda Console at http://localhost:18080.
 
 `make help` lists every command.
+
+### Traces and dashboards
+
+With `make up` and the settings from `.env.example`, every service sends
+traces to Jaeger and serves Prometheus metrics ([ADR 11](docs/adr/0011-observability.md)):
+
+- **http://localhost:16686** (Jaeger): pick service `bff` and operation
+  `POST /api/v1/runs` to see a run as one trace, from the API call through
+  the Orchestrator, the Catalog, Kafka, the Workers' model calls and the
+  Results service. Runs bigger than ~200 tasks keep their first tasks in the
+  run's trace; later tasks get their own traces, linked to it.
+- **http://localhost:13000** (Grafana, no login needed to view): the
+  **Prill overview** dashboard: request rates, errors and latency for every
+  service; the task pipeline (outbox, Kafka lag, Workers, retries, dead
+  letters); and providers (latency, tokens, spend, rate-limit waits).
+- **http://localhost:19090** (Prometheus) to query the metrics directly.
+
+If your `.env` predates these settings, `make dev` lists the ones it's
+missing; copy them from `.env.example`.
 
 ## Web app
 
@@ -364,6 +385,6 @@ requests whose four CI jobs pass. See [ADR 10](docs/adr/0010-ci-and-coverage.md)
 | 8–9 | Leases, retries, DLQ, idempotency, cancellation, chaos test | ✅ |
 | 10 | Distributed rate limiting, real provider adapters, LLM-as-judge | ✅ |
 | 11 | CI pipeline, coverage | ✅ |
-| 12 | OpenTelemetry tracing, Grafana, run comparison | |
+| 12 | OpenTelemetry tracing, Grafana, run comparison | 🚧 tracing and dashboards done |
 | 13 | Deployment, multi-arch images, Tauri desktop builds | |
 | 14 | Docs, benchmarks, demo | |

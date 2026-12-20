@@ -6,6 +6,10 @@ use clap::Parser;
 #[derive(Debug, Clone, Parser)]
 #[command(name = "bff", about = "Prill API gateway / backend-for-frontend (REST)")]
 pub struct Config {
+    /// Where to serve Prometheus metrics (`/metrics`). Unset: none.
+    #[arg(long, env = "BFF_METRICS_ADDR")]
+    pub metrics_addr: Option<SocketAddr>,
+
     #[arg(long, env = "BFF_HTTP_ADDR", default_value = "127.0.0.1:8000")]
     pub http_addr: SocketAddr,
 

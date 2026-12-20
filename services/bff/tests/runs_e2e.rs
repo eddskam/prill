@@ -111,6 +111,7 @@ async fn a_run_is_watched_live_and_its_results_read_back() {
     // BFF.
     let cfg = bff::config::Config {
         http_addr: "127.0.0.1:0".parse().unwrap(),
+        metrics_addr: None,
         catalog_url: catalog.url.clone(),
         orchestrator_url: format!("http://{orch_addr}"),
         results_url: format!("http://{results_addr}"),

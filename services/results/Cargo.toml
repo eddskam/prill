@@ -13,6 +13,7 @@ workspace = true
 anyhow = "1.0.105"
 chrono = { version = "0.4.46", default-features = false, features = ["std", "clock"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
+metrics = "0.25.1"
 prill-common = { version = "0.1.0", path = "../../crates/common" }
 prill-messaging = { version = "0.1.0", path = "../../crates/messaging" }
 prill-proto = { version = "0.1.0", path = "../../crates/proto" }

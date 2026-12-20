@@ -1,0 +1,11 @@
+# Dashboards are files in deploy/grafana/dashboards: edit them there (or
+# export from Grafana and save over them), not only in Grafana's UI.
+apiVersion: 1
+providers:
+  - name: prill
+    folder: Prill
+    type: file
+    disableDeletion: true
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

@@ -23,7 +23,32 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 
+use tracing::Instrument as _;
+
 use crate::limiter::{Hold, Limiter, estimate_tokens};
+
+/// The provider's name as OpenTelemetry's `gen_ai.provider.name` spells it.
+pub fn provider_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Anthropic => "anthropic",
+        Provider::Openai => "openai",
+        Provider::Ollama => "ollama",
+        Provider::Mock => "prill.mock",
+        Provider::Unspecified => "unknown",
+    }
+}
+
+/// A failure kind as a metric label: `FAILURE_KIND_RATE_LIMITED` → `rate_limited`.
+pub fn failure_label(kind: FailureKind) -> String {
+    kind.as_str_name().trim_start_matches("FAILURE_KIND_").to_ascii_lowercase()
+}
+
+/// `labels` plus one more.
+fn with(labels: &[(&'static str, String); 2], key: &'static str, value: &str) -> Vec<(&'static str, String)> {
+    let mut out = labels.to_vec();
+    out.push((key, value.to_owned()));
+    out
+}
 
 /// Header the mock reads the expected answer from. Must match
 /// `mock_llm::EXPECTED_HEADER` (checked by a test).
@@ -181,8 +206,46 @@ impl Providers {
     }
 
     /// Calls the model, retrying what's worth retrying.
+    /// One model call, retried as the policy allows, in a span named and
+    /// described after OpenTelemetry's GenAI conventions (`chat <model>`).
     pub async fn complete(&self, call: Call<'_>, hold: &Hold) -> Result<Completion, ProviderFailure> {
         let provider = Provider::try_from(call.model.provider).unwrap_or(Provider::Unspecified);
+        let span = tracing::info_span!(
+            "chat",
+            otel.name = %format!("chat {}", call.model.model_name),
+            otel.kind = "client",
+            otel.status_code = tracing::field::Empty,
+            gen_ai.operation.name = "chat",
+            gen_ai.provider.name = provider_name(provider),
+            gen_ai.request.model = %call.model.model_name,
+            gen_ai.request.max_tokens = call.max_tokens,
+            gen_ai.usage.input_tokens = tracing::field::Empty,
+            gen_ai.usage.output_tokens = tracing::field::Empty,
+            error.type = tracing::field::Empty,
+            prill.provider_calls = tracing::field::Empty,
+        );
+        let out = self.complete_with_retries(call, hold, provider).instrument(span.clone()).await;
+        match &out {
+            Ok(c) => {
+                span.record("gen_ai.usage.input_tokens", c.input_tokens);
+                span.record("gen_ai.usage.output_tokens", c.output_tokens);
+                span.record("prill.provider_calls", c.calls);
+            }
+            Err(f) => {
+                span.record("otel.status_code", "error");
+                span.record("error.type", failure_label(f.kind).as_str());
+                span.record("prill.provider_calls", f.calls);
+            }
+        }
+        out
+    }
+
+    async fn complete_with_retries(
+        &self,
+        call: Call<'_>,
+        hold: &Hold,
+        provider: Provider,
+    ) -> Result<Completion, ProviderFailure> {
         let endpoint = match provider {
             Provider::Mock => Some(&self.mock),
             Provider::Anthropic => self.anthropic.as_ref(),
@@ -205,19 +268,50 @@ impl Providers {
         };
 
         let reserve = estimate_tokens(call.prompt) + u64::from(call.max_tokens);
+        let labels =
+            [("provider", provider_name(provider).to_owned()), ("model", call.model.model_name.clone())];
         let started = Instant::now();
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let permit = self.limiter.acquire(call.model, reserve, hold).await;
-            let failure = match endpoint.send(&self.http, &call).await {
+            let waited = Instant::now();
+            let permit = self
+                .limiter
+                .acquire(call.model, reserve, hold)
+                .instrument(tracing::info_span!("rate limit", prill.tokens_reserved = reserve))
+                .await;
+            metrics::histogram!("prill_ratelimit_wait_seconds", &labels)
+                .record(waited.elapsed().as_secs_f64());
+            let sent = Instant::now();
+            let reply = endpoint
+                .send(&self.http, &call)
+                .instrument(tracing::info_span!(
+                    "http request",
+                    otel.name = "POST",
+                    otel.kind = "client",
+                    http.request.resend_count = attempt - 1,
+                ))
+                .await;
+            metrics::histogram!("prill_provider_request_duration_seconds", &labels)
+                .record(sent.elapsed().as_secs_f64());
+            let failure = match reply {
                 Ok(reply) => {
+                    metrics::counter!("prill_provider_requests_total", &with(&labels, "outcome", "ok"))
+                        .increment(1);
+                    let tokens = |direction: &'static str| with(&labels, "direction", direction);
+                    metrics::counter!("prill_provider_tokens_total", &tokens("input"))
+                        .increment(u64::from(reply.input_tokens));
+                    metrics::counter!("prill_provider_tokens_total", &tokens("output"))
+                        .increment(u64::from(reply.output_tokens));
                     let used = u64::from(reply.input_tokens) + u64::from(reply.output_tokens);
                     self.limiter.settle(permit, used).await;
                     return reply.into_completion(attempt, started.elapsed());
                 }
                 Err(failure) => failure,
             };
+            let outcome = failure_label(failure.kind);
+            metrics::counter!("prill_provider_requests_total", &with(&labels, "outcome", &outcome))
+                .increment(1);
             // A failed call used little or none of what it reserved.
             self.limiter.settle(permit, 0).await;
             if failure.kind == FailureKind::RateLimited && !endpoint.mock {
@@ -498,4 +592,17 @@ struct ErrorResponse {
 #[derive(Debug, Deserialize)]
 struct ApiError {
     message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_follow_otel_and_prometheus_spelling() {
+        assert_eq!(failure_label(FailureKind::RateLimited), "rate_limited");
+        assert_eq!(failure_label(FailureKind::ProviderError), "provider_error");
+        assert_eq!(provider_name(Provider::Anthropic), "anthropic");
+        assert_eq!(provider_name(Provider::Mock), "prill.mock");
+    }
 }

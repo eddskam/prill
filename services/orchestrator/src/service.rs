@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use prill_common::{cursor, id};
+use prill_common::{cursor, id, telemetry};
 use prill_evalkit::scorer;
 use prill_proto::catalog::v1 as cat;
 use prill_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
@@ -12,7 +12,6 @@ use prill_proto::orchestrator::v1 as pb;
 use prill_proto::orchestrator::v1::orchestrator_service_server::OrchestratorService;
 use sqlx::PgPool;
 use tokio::sync::Notify;
-use tonic::transport::Channel;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
@@ -27,7 +26,7 @@ pub const MAX_OUTPUT_TOKENS: u32 = 32_768;
 #[derive(Clone)]
 pub struct OrchestratorGrpc {
     pool: PgPool,
-    catalog: CatalogServiceClient<Channel>,
+    catalog: CatalogServiceClient<telemetry::TracedChannel>,
     /// Wakes the expander as soon as a run is recorded.
     expand_wakeup: Arc<Notify>,
     /// Wakes the outbox relay when there is something to send at once.
@@ -37,7 +36,7 @@ pub struct OrchestratorGrpc {
 impl OrchestratorGrpc {
     pub fn new(
         pool: PgPool,
-        catalog: CatalogServiceClient<Channel>,
+        catalog: CatalogServiceClient<telemetry::TracedChannel>,
         expand_wakeup: Arc<Notify>,
         relay_wakeup: Arc<Notify>,
     ) -> Self {
@@ -98,6 +97,8 @@ impl OrchestratorGrpc {
             models.push(self.runnable_model(*model_id).await?);
         }
 
+        // The relay publishes the tasks later; this is how they find this trace.
+        let trace_parent = telemetry::traceparent();
         let row = repo::insert_run(
             &self.pool,
             &NewRun {
@@ -116,6 +117,7 @@ impl OrchestratorGrpc {
                 max_output_tokens: max_output_tokens as i32,
                 sample_count: i32::try_from(dataset.sample_count).map_err(|_| incomplete())?,
                 judge: judge.as_ref(),
+                trace_parent: trace_parent.as_deref(),
             },
             &models,
         )
@@ -210,7 +212,16 @@ impl OrchestratorGrpc {
         if let Some(judge) = repo::JudgeModel::from_row(&original) {
             self.runnable_model(judge.provider_model_id).await?;
         }
-        let row = repo::insert_rerun(&self.pool, id::new_id(), caller.user_id, &original, &errored).await?;
+        let trace_parent = telemetry::traceparent();
+        let row = repo::insert_rerun(
+            &self.pool,
+            id::new_id(),
+            caller.user_id,
+            &original,
+            &errored,
+            trace_parent.as_deref(),
+        )
+        .await?;
         tracing::info!(run_id = %row.id, retry_of = %run_id, tasks = errored.len(), "re-run created");
         self.relay_wakeup.notify_one();
         Ok(run_to_proto(&row))

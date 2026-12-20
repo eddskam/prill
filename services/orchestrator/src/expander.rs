@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use prill_common::id;
+use prill_common::telemetry::{self, TracedChannel};
 use prill_evalkit::template::{self, SampleFields};
 use prill_proto::catalog::v1 as cat;
 use prill_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
@@ -17,7 +18,7 @@ use sqlx::PgPool;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tonic::Code;
-use tonic::transport::Channel;
+use tracing::Instrument as _;
 
 use crate::error::{OrchError, Result};
 use crate::model::{Caller, Role};
@@ -25,7 +26,7 @@ use crate::repo::{self, NewTask, RunRow};
 
 pub struct Expander {
     pub pool: PgPool,
-    pub catalog: CatalogServiceClient<Channel>,
+    pub catalog: CatalogServiceClient<TracedChannel>,
     pub page_size: u32,
     pub poll_interval: Duration,
     /// Rung by CreateRun.
@@ -43,7 +44,15 @@ impl Expander {
             match repo::claim_run_to_expand(&self.pool).await {
                 Ok(Some(run)) => {
                     let run_id = run.id;
-                    if let Err(e) = self.expand(run, &shutdown).await {
+                    let span = tracing::info_span!(
+                        "expand run",
+                        prill.run_id = %run_id,
+                        trace_id = tracing::field::Empty,
+                    );
+                    if let Some(tp) = &run.trace_parent {
+                        telemetry::set_parent(&span, tp);
+                    }
+                    if let Err(e) = self.expand(run, &shutdown).instrument(span).await {
                         tracing::warn!(%run_id, error = %e, "expansion interrupted; will resume");
                         pause(&shutdown, Duration::from_secs(1)).await;
                     }

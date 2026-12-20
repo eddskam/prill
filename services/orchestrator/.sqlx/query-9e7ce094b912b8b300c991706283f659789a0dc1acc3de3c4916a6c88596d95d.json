@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "WITH active AS (\n               SELECT r.id,\n                      (SELECT count(*) FROM tasks q WHERE q.run_id = r.id AND q.status = 'queued') AS queued\n               FROM runs r\n               -- A cancelled run's tasks are never sent; the cancellation\n               -- marks them cancelled.\n               WHERE r.status IN ('expanding', 'running')\n           ),\n           picked AS (\n               SELECT p.id, row_number() OVER (PARTITION BY p.run_id ORDER BY p.id) AS turn\n               FROM active a\n               CROSS JOIN LATERAL (\n                   SELECT t.id, t.run_id FROM tasks t\n                   WHERE t.run_id = a.id AND t.status = 'pending' AND t.dead_letter_reason IS NULL\n                   ORDER BY t.id\n                   LIMIT GREATEST($2 - a.queued, 0)\n               ) p\n               UNION ALL\n               SELECT t.id, 0 FROM tasks t JOIN active a ON a.id = t.run_id\n               WHERE t.status = 'pending' AND t.dead_letter_reason IS NOT NULL\n           ),\n           batch AS (SELECT id FROM picked ORDER BY turn, id LIMIT $1)\n           SELECT t.id, t.run_id, t.attempt, t.sample_id, t.sample_ordinal, t.prompt, t.expected, t.created_at,\n                  t.provider_model_id, m.provider, m.model_name, m.rpm_limit, m.tpm_limit,\n                  r.scorer_type, r.scorer_config, r.judge, r.max_output_tokens, t.dead_letter_reason\n           FROM tasks t\n           JOIN runs r ON r.id = t.run_id\n           JOIN run_models m ON m.run_id = t.run_id AND m.provider_model_id = t.provider_model_id\n           WHERE t.id IN (SELECT id FROM batch) AND t.status = 'pending'\n           ORDER BY t.id\n           FOR UPDATE OF t SKIP LOCKED",
+  "query": "WITH active AS (\n               SELECT r.id,\n                      (SELECT count(*) FROM tasks q WHERE q.run_id = r.id AND q.status = 'queued') AS queued\n               FROM runs r\n               -- A cancelled run's tasks are never sent; the cancellation\n               -- marks them cancelled.\n               WHERE r.status IN ('expanding', 'running')\n           ),\n           picked AS (\n               SELECT p.id, row_number() OVER (PARTITION BY p.run_id ORDER BY p.id) AS turn\n               FROM active a\n               CROSS JOIN LATERAL (\n                   SELECT t.id, t.run_id FROM tasks t\n                   WHERE t.run_id = a.id AND t.status = 'pending' AND t.dead_letter_reason IS NULL\n                   ORDER BY t.id\n                   LIMIT GREATEST($2 - a.queued, 0)\n               ) p\n               UNION ALL\n               SELECT t.id, 0 FROM tasks t JOIN active a ON a.id = t.run_id\n               WHERE t.status = 'pending' AND t.dead_letter_reason IS NOT NULL\n           ),\n           batch AS (SELECT id FROM picked ORDER BY turn, id LIMIT $1)\n           SELECT t.id, t.run_id, t.attempt, t.sample_id, t.sample_ordinal, t.prompt, t.expected, t.created_at,\n                  t.provider_model_id, m.provider, m.model_name, m.rpm_limit, m.tpm_limit,\n                  r.scorer_type, r.scorer_config, r.judge, r.max_output_tokens, t.dead_letter_reason,\n                  r.trace_parent, r.model_count\n           FROM tasks t\n           JOIN runs r ON r.id = t.run_id\n           JOIN run_models m ON m.run_id = t.run_id AND m.provider_model_id = t.provider_model_id\n           WHERE t.id IN (SELECT id FROM batch) AND t.status = 'pending'\n           ORDER BY t.id\n           FOR UPDATE OF t SKIP LOCKED",
   "describe": {
     "columns": [
       {
@@ -200,6 +200,28 @@
             "name": "dead_letter_reason"
           }
         }
+      },
+      {
+        "ordinal": 18,
+        "name": "trace_parent",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "trace_parent"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "model_count",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "model_count"
+          }
+        }
       }
     ],
     "parameters": {
@@ -226,8 +248,10 @@
       false,
       true,
       false,
-      true
+      true,
+      true,
+      false
     ]
   },
-  "hash": "b292e18ed1f0b7649c04608fbcd81349a5ebcbfe9433aff146789c6bc96e06d9"
+  "hash": "9e7ce094b912b8b300c991706283f659789a0dc1acc3de3c4916a6c88596d95d"
 }

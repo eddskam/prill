@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+prill-common = { path = "../common" }
 prost = "0.14.6"
 rdkafka = { version = "0.40.0", features = ["cmake-build", "tokio"] }
 thiserror = "2.0.21"

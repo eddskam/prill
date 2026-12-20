@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use clap::Parser;
@@ -9,6 +10,10 @@ use crate::provider::Endpoints;
 #[derive(Debug, Clone, Parser)]
 #[command(name = "worker", about = "Prill Worker: runs eval tasks from Kafka")]
 pub struct Config {
+    /// Where to serve Prometheus metrics (`/metrics`). Unset: none.
+    #[arg(long, env = "WORKER_METRICS_ADDR")]
+    pub metrics_addr: Option<SocketAddr>,
+
     #[arg(long, env = "KAFKA_BROKERS", default_value = "localhost:29092")]
     pub kafka_brokers: String,
 

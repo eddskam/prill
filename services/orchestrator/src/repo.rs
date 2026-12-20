@@ -37,6 +37,8 @@ pub struct RunRow {
     pub retry_of: Option<Uuid>,
     /// A [`JudgeModel`], for llm_judge runs.
     pub judge: Option<serde_json::Value>,
+    /// The `traceparent` of the request that created the run, if traced.
+    pub trace_parent: Option<String>,
 }
 
 /// The judge of an llm_judge run, as the Catalog had it at creation.
@@ -86,6 +88,7 @@ pub struct NewRun<'a> {
     pub max_output_tokens: i32,
     pub sample_count: i32,
     pub judge: Option<&'a serde_json::Value>,
+    pub trace_parent: Option<&'a str>,
 }
 
 pub struct NewRunModel {
@@ -123,8 +126,8 @@ pub async fn insert_run(pool: &PgPool, run: &NewRun<'_>, models: &[NewRunModel])
         RunRow,
         r#"INSERT INTO runs (id, owner_id, owner_role, eval_id, eval_name, eval_version, eval_version_id,
                              dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,
-                             max_output_tokens, sample_count, model_count, total_tasks, judge)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14::int4 * $15::int4, $16)
+                             max_output_tokens, sample_count, model_count, total_tasks, judge, trace_parent)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14::int4 * $15::int4, $16, $17)
            RETURNING *"#,
         run.id,
         run.owner_id,
@@ -142,6 +145,7 @@ pub async fn insert_run(pool: &PgPool, run: &NewRun<'_>, models: &[NewRunModel])
         run.sample_count,
         model_count,
         run.judge,
+        run.trace_parent,
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -365,6 +369,10 @@ pub struct OutboxRow {
     /// Set when the sweeper gave up on the task: it goes to the dead-letter
     /// topic instead of to the workers.
     pub dead_letter_reason: Option<String>,
+    /// The run's trace (see [`RunRow::trace_parent`]) and its model count,
+    /// which together decide whether the task joins that trace.
+    pub trace_parent: Option<String>,
+    pub model_count: i32,
 }
 
 /// Locks pending tasks for publishing, fairly: each active run may have at
@@ -408,7 +416,8 @@ pub async fn claim_pending_tasks(
            batch AS (SELECT id FROM picked ORDER BY turn, id LIMIT $1)
            SELECT t.id, t.run_id, t.attempt, t.sample_id, t.sample_ordinal, t.prompt, t.expected, t.created_at,
                   t.provider_model_id, m.provider, m.model_name, m.rpm_limit, m.tpm_limit,
-                  r.scorer_type, r.scorer_config, r.judge, r.max_output_tokens, t.dead_letter_reason
+                  r.scorer_type, r.scorer_config, r.judge, r.max_output_tokens, t.dead_letter_reason,
+                  r.trace_parent, r.model_count
            FROM tasks t
            JOIN runs r ON r.id = t.run_id
            JOIN run_models m ON m.run_id = t.run_id AND m.provider_model_id = t.provider_model_id
@@ -419,6 +428,24 @@ pub async fn claim_pending_tasks(
         window
     )
     .fetch_all(&mut **tx)
+    .await
+}
+
+/// How much work is waiting, for metrics.
+pub struct Backlog {
+    pub pending: i64,
+    pub queued: i64,
+    pub active_runs: i64,
+}
+
+pub async fn backlog(db: impl PgExecutor<'_>) -> sqlx::Result<Backlog> {
+    sqlx::query_as!(
+        Backlog,
+        r#"SELECT (SELECT count(*) FROM tasks WHERE status = 'pending') AS "pending!",
+                  (SELECT count(*) FROM tasks WHERE status = 'queued') AS "queued!",
+                  (SELECT count(*) FROM runs WHERE status IN ('pending', 'expanding', 'running')) AS "active_runs!""#
+    )
+    .fetch_one(db)
     .await
 }
 
@@ -790,6 +817,7 @@ pub async fn insert_rerun(
     owner_id: Uuid,
     original: &RunRow,
     tasks: &[ErroredTask],
+    trace_parent: Option<&str>,
 ) -> sqlx::Result<RunRow> {
     let mut models: Vec<Uuid> = Vec::new();
     for t in tasks {
@@ -810,10 +838,10 @@ pub async fn insert_rerun(
         r#"INSERT INTO runs (id, owner_id, owner_role, eval_id, eval_name, eval_version, eval_version_id,
                              dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,
                              max_output_tokens, status, sample_count, model_count, total_tasks,
-                             expanded_samples, started_at, retry_of, judge)
+                             expanded_samples, started_at, retry_of, judge, trace_parent)
            SELECT $1, $2, owner_role, eval_id, eval_name, eval_version, eval_version_id,
                   dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,
-                  max_output_tokens, 'running', $4, $5, $6, $4, now(), id, judge
+                  max_output_tokens, 'running', $4, $5, $6, $4, now(), id, judge, $7
            FROM runs WHERE id = $3
            RETURNING *"#,
         new_id,
@@ -822,6 +850,7 @@ pub async fn insert_rerun(
         sample_count,
         model_count,
         total,
+        trace_parent,
     )
     .fetch_one(&mut *tx)
     .await?;
