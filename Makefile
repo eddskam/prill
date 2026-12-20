@@ -10,7 +10,7 @@ RESULTS_DB ?= postgres://results:results_dev@localhost:15432/results
 export
 
 .DEFAULT_GOAL := help
-.PHONY: help setup up down nuke ps logs migrate sqlx-prepare sqlx-check build test coverage deny lint fmt fmt-check dev run-catalog run-orchestrator run-worker run-results run-mock-llm run-bff smoke chaos web-install web-dev web-test web-lint web-build web-types e2e images
+.PHONY: help setup up down nuke ps logs migrate sqlx-prepare sqlx-check build test coverage deny lint fmt fmt-check dev run-catalog run-orchestrator run-worker run-results run-mock-llm run-bff smoke chaos bench bench-micro web-install web-dev web-test web-lint web-build web-types e2e images
 
 help: ## List commands
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' Makefile | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -109,6 +109,12 @@ smoke: ## Exercise the REST API end to end (run `make dev` in another terminal f
 
 chaos: ## Kill 2 of 3 workers halfway through a 5,000-task run; check nothing is lost or doubled (stop `make dev` first)
 	./scripts/chaos.sh
+
+bench: ## Throughput, live-progress lag and read API latency on release builds (stop `make dev` first; needs oha)
+	./scripts/bench.sh
+
+bench-micro: ## Criterion micro-benchmarks: prompt rendering and scorers
+	cargo bench -p prill-evalkit --bench evalkit
 
 web/node_modules: web/package-lock.json
 	cd web && npm ci --no-audit --no-fund
