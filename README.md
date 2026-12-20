@@ -98,8 +98,9 @@ together give exactly-once counts. See [ADR 5](docs/adr/0005-runs-outbox-and-kaf
 [ADR 8](docs/adr/0008-failure-handling.md) failure handling, and
 [ADR 9](docs/adr/0009-rate-limits-providers-judge.md) rate limits, providers,
 fair scheduling and the judge,
-[ADR 10](docs/adr/0010-ci-and-coverage.md) CI, coverage and dependency checks, and
-[ADR 11](docs/adr/0011-observability.md) traces, metrics and dashboards.
+[ADR 10](docs/adr/0010-ci-and-coverage.md) CI, coverage and dependency checks,
+[ADR 11](docs/adr/0011-observability.md) traces, metrics and dashboards, and
+[ADR 12](docs/adr/0012-run-comparison.md) comparing runs.
 
 ### Guarantees
 
@@ -176,7 +177,7 @@ Kafka. Real calls cost money; the mock needs no key.
 To exercise the API without the browser, in a **second** terminal tab:
 
 ```bash
-make smoke        # exercises the API end to end, including a two-model run
+make smoke        # exercises the API end to end: a two-model run, a comparison, traces and metrics
 ```
 
 `make run-catalog`, `run-orchestrator`, `run-worker`, `run-results`,
@@ -225,6 +226,11 @@ Tailwind and shadcn/ui components, with charts in Recharts.
   open, `EventSource` would reconnect forever). The runs list polls every
   3 s only while a run is active: browsers allow 6 HTTP/1.1 connections per
   site, so a stream per row would starve every other request.
+- **Comparing runs.** Tick two runs on the runs list (or press "Compare
+  with…" on a run) to see, per model, which samples regressed (passed, then
+  failed), improved, errored or stayed the same, with both answers side by
+  side. Only runs of the same dataset version can be compared
+  ([ADR 12](docs/adr/0012-run-comparison.md)).
 - **Prompt preview from the server.** The eval builder shows the template
   rendered against real samples by `POST /evals/preview`, which uses the
   Orchestrator's own template code, so the preview can't disagree with what
@@ -257,6 +263,8 @@ Lists use cursor pagination: `?limit=25&cursor=<next_cursor>`.
 | GET | `/runs/{id}/events` | **Server-Sent Events**: a `progress` snapshot at once, another on each change, then `end`; the stream then closes |
 | GET | `/runs/{id}/summary` | Per model: pass rate, mean score, p50/p95 latency, tokens, cost, errors by kind |
 | GET | `/runs/{id}/results` | Per-sample prompt, expected, output, score; `?model_id=`, `?outcome=passed\|failed\|errored`, paged |
+| GET | `/runs/{base}/compare/{candidate}` | Two runs of one dataset version: per model pair, how many samples regressed, improved, errored or stayed the same. `?pairs=base_model:candidate_model,...` (default: the models both used); `409` for different dataset versions |
+| GET | `/runs/{base}/compare/{candidate}/samples` | Both sides of each sample, biggest score change first; `?base_model_id=&candidate_model_id=` (required), `?change=regressed\|improved\|errored\|unchanged`, paged |
 | GET | `/healthz`, `/readyz` | Liveness; readiness checks the Catalog, Orchestrator and Results services |
 
 Watch a run from a terminal (the browser's `EventSource` uses the session
@@ -385,6 +393,6 @@ requests whose four CI jobs pass. See [ADR 10](docs/adr/0010-ci-and-coverage.md)
 | 8–9 | Leases, retries, DLQ, idempotency, cancellation, chaos test | ✅ |
 | 10 | Distributed rate limiting, real provider adapters, LLM-as-judge | ✅ |
 | 11 | CI pipeline, coverage | ✅ |
-| 12 | OpenTelemetry tracing, Grafana, run comparison | 🚧 tracing and dashboards done |
+| 12 | OpenTelemetry tracing, Grafana, run comparison | ✅ |
 | 13 | Deployment, multi-arch images, Tauri desktop builds | |
 | 14 | Docs, benchmarks, demo | |

@@ -31,6 +31,10 @@ export const routes: RouteObject[] = [
         path: "runs/:runId",
         lazy: async () => ({ Component: (await import("./pages/runs/RunPage")).RunPage }),
       },
+      {
+        path: "runs/:baseId/compare/:candidateId",
+        lazy: async () => ({ Component: (await import("./pages/runs/ComparePage")).ComparePage }),
+      },
       { path: "evals", element: <EvalsPage /> },
       { path: "evals/new", element: <NewEvalPage /> },
       { path: "evals/:evalId", element: <EvalPage /> },

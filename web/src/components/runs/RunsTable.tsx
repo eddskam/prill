@@ -1,16 +1,36 @@
 import { Link } from "react-router";
 
 import type { Run } from "@/api/types";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { elapsed, formatDuration, formatInt, formatRelative } from "@/lib/format";
 
 import { StatusBadge } from "./badges";
 
-export function RunsTable({ runs, showEval = true }: { runs: Run[]; showEval?: boolean }) {
+/** Ticking runs to compare: up to two, of one dataset version. */
+export type RunSelection = {
+  selected: Run[];
+  onToggle: (run: Run) => void;
+};
+
+export function RunsTable({
+  runs,
+  showEval = true,
+  selection,
+}: {
+  runs: Run[];
+  showEval?: boolean;
+  selection?: RunSelection;
+}) {
   return (
     <Table>
       <TableHeader>
         <TableRow>
+          {selection && (
+            <TableHead className="w-8">
+              <span className="sr-only">Compare</span>
+            </TableHead>
+          )}
           <TableHead>Run</TableHead>
           {showEval && <TableHead>Eval</TableHead>}
           <TableHead>Status</TableHead>
@@ -26,6 +46,11 @@ export function RunsTable({ runs, showEval = true }: { runs: Run[]; showEval?: b
           const secs = elapsed(r.started_at ?? r.created_at, r.finished_at);
           return (
             <TableRow key={r.id}>
+              {selection && (
+                <TableCell>
+                  <SelectBox run={r} selection={selection} />
+                </TableCell>
+              )}
               <TableCell>
                 <Link to={`/runs/${r.id}`} className="font-mono text-xs hover:underline">
                   {r.id.slice(-8)}
@@ -68,5 +93,28 @@ export function RunsTable({ runs, showEval = true }: { runs: Run[]; showEval?: b
         })}
       </TableBody>
     </Table>
+  );
+}
+
+function SelectBox({ run, selection }: { run: Run; selection: RunSelection }) {
+  const { selected, onToggle } = selection;
+  const checked = selected.some((s) => s.id === run.id);
+  const first = selected[0];
+  // Samples are matched by id, so only runs of one dataset version compare.
+  const otherDataset = !checked && first !== undefined && first.dataset_version_id !== run.dataset_version_id;
+  const full = !checked && selected.length >= 2;
+  const why = otherDataset
+    ? "Another dataset version: only runs of the same version can be compared"
+    : full
+      ? "Two runs are already ticked"
+      : `Compare run ${run.id.slice(-8)}`;
+  return (
+    <Checkbox
+      checked={checked}
+      disabled={otherDataset || full}
+      onCheckedChange={() => onToggle(run)}
+      aria-label={`Compare run ${run.id.slice(-8)}`}
+      title={why}
+    />
   );
 }

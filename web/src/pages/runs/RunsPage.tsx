@@ -1,7 +1,9 @@
-import { Play } from "lucide-react";
+import { GitCompare, Play } from "lucide-react";
+import { useState } from "react";
 import { Link } from "react-router";
 
-import { items, useRuns } from "@/api/queries";
+import { comparePath, items, useRuns } from "@/api/queries";
+import type { Run } from "@/api/types";
 import { EmptyState, ErrorState, LoadMore, PageHeader, PageLoading } from "@/components/app/States";
 import { RunsTable } from "@/components/runs/RunsTable";
 import { Button } from "@/components/ui/button";
@@ -9,6 +11,12 @@ import { Button } from "@/components/ui/button";
 export function RunsPage() {
   const q = useRuns();
   const runs = items(q.data);
+  const [selected, setSelected] = useState<Run[]>([]);
+  const toggle = (run: Run) =>
+    setSelected((s) =>
+      s.some((r) => r.id === run.id) ? s.filter((r) => r.id !== run.id) : [...s, run].slice(-2),
+    );
+  const [a, b] = selected;
   const newRun = (
     <Button asChild>
       <Link to="/runs/new">
@@ -16,12 +24,37 @@ export function RunsPage() {
       </Link>
     </Button>
   );
+  const compare =
+    a && b ? (
+      <Button variant="outline" asChild>
+        <Link to={comparePath(a, b)}>
+          <GitCompare /> Compare
+        </Link>
+      </Button>
+    ) : (
+      <Button
+        variant="outline"
+        disabled
+        title="Tick two runs of the same dataset version to see which samples got better or worse"
+      >
+        <GitCompare /> Compare {selected.length}/2
+      </Button>
+    );
   return (
     <>
       <PageHeader
         title="Runs"
         description="Each run sends every sample of an eval to every chosen model."
-        actions={newRun}
+        actions={
+          runs.length > 1 ? (
+            <>
+              {compare}
+              {newRun}
+            </>
+          ) : (
+            newRun
+          )
+        }
       />
       {q.isPending ? (
         <PageLoading />
@@ -33,7 +66,7 @@ export function RunsPage() {
         </EmptyState>
       ) : (
         <>
-          <RunsTable runs={runs} />
+          <RunsTable runs={runs} selection={runs.length > 1 ? { selected, onToggle: toggle } : undefined} />
           <LoadMore {...q} />
         </>
       )}

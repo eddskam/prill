@@ -985,3 +985,145 @@ impl From<rpb::TaskResult> for TaskResult {
         }
     }
 }
+
+// ---------- comparing two runs ----------
+
+/// How a sample's outcome changed from the base run to the candidate.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum Change {
+    /// Passed, then failed.
+    Regressed,
+    /// Failed, then passed.
+    Improved,
+    /// Errored in either run: no pair of scores to compare.
+    Errored,
+    /// Passed both times or failed both times (the score may still differ).
+    Unchanged,
+}
+
+impl Change {
+    pub fn to_proto(self) -> rpb::Change {
+        match self {
+            Change::Regressed => rpb::Change::Regressed,
+            Change::Improved => rpb::Change::Improved,
+            Change::Errored => rpb::Change::Errored,
+            Change::Unchanged => rpb::Change::Unchanged,
+        }
+    }
+
+    fn from_proto(c: i32) -> Self {
+        match rpb::Change::try_from(c) {
+            Ok(rpb::Change::Regressed) => Change::Regressed,
+            Ok(rpb::Change::Improved) => Change::Improved,
+            Ok(rpb::Change::Errored) => Change::Errored,
+            _ => Change::Unchanged,
+        }
+    }
+}
+
+/// One model of the base run against one of the candidate run, over the
+/// samples both runs have a result for.
+#[derive(Serialize, Debug, TS)]
+pub struct PairComparison {
+    pub base_model_id: String,
+    pub base_display_name: String,
+    pub candidate_model_id: String,
+    pub candidate_display_name: String,
+    /// `regressed + improved + errored + unchanged`.
+    pub compared: u32,
+    pub regressed: u32,
+    pub improved: u32,
+    pub errored: u32,
+    pub unchanged: u32,
+    /// Samples with a result in one run only (a re-run of errors, or a run
+    /// still going).
+    pub only_in_base: u32,
+    pub only_in_candidate: u32,
+    /// Over the compared samples each run scored.
+    pub base_pass_rate: Option<f64>,
+    pub candidate_pass_rate: Option<f64>,
+    /// Mean of `candidate - base` score over samples scored in both.
+    pub mean_score_delta: Option<f64>,
+}
+
+impl From<rpb::PairComparison> for PairComparison {
+    fn from(p: rpb::PairComparison) -> Self {
+        Self {
+            base_model_id: p.base_model_id,
+            base_display_name: p.base_display_name,
+            candidate_model_id: p.candidate_model_id,
+            candidate_display_name: p.candidate_display_name,
+            compared: p.compared,
+            regressed: p.regressed,
+            improved: p.improved,
+            errored: p.errored,
+            unchanged: p.unchanged,
+            only_in_base: p.only_in_base,
+            only_in_candidate: p.only_in_candidate,
+            base_pass_rate: p.base_pass_rate,
+            candidate_pass_rate: p.candidate_pass_rate,
+            mean_score_delta: p.mean_score_delta,
+        }
+    }
+}
+
+/// Two runs of the same dataset version, side by side.
+#[derive(Serialize, TS)]
+pub struct RunComparison {
+    pub base: Run,
+    pub candidate: Run,
+    /// Each run's models, for pairing others by hand.
+    pub base_models: Vec<ModelProgress>,
+    pub candidate_models: Vec<ModelProgress>,
+    /// The pairs asked for, or every model both runs share.
+    pub pairs: Vec<PairComparison>,
+}
+
+impl RunComparison {
+    pub fn new(base: Run, candidate: Run, c: Option<rpb::RunComparison>) -> Self {
+        let c = c.unwrap_or_default();
+        let models = |m: Vec<rpb::ModelProgress>| -> Vec<ModelProgress> {
+            m.into_iter()
+                .map(|m| ModelProgress {
+                    provider_model_id: m.provider_model_id,
+                    display_name: m.display_name,
+                    counts: m.counts.into(),
+                })
+                .collect()
+        };
+        Self {
+            base,
+            candidate,
+            base_models: models(c.base_models),
+            candidate_models: models(c.candidate_models),
+            pairs: c.pairs.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// One sample in both runs.
+#[derive(Serialize, TS)]
+pub struct ComparedSample {
+    pub sample_id: String,
+    pub sample_ordinal: u32,
+    pub change: Change,
+    /// `candidate - base` score; absent unless both were scored.
+    pub score_delta: Option<f64>,
+    pub base: TaskResult,
+    pub candidate: TaskResult,
+}
+
+impl TryFrom<rpb::ComparedSample> for ComparedSample {
+    type Error = ApiError;
+    fn try_from(s: rpb::ComparedSample) -> Result<Self, ApiError> {
+        Ok(Self {
+            change: Change::from_proto(s.change),
+            sample_id: s.sample_id,
+            sample_ordinal: s.sample_ordinal,
+            score_delta: s.score_delta,
+            base: s.base.ok_or_else(ApiError::internal)?.into(),
+            candidate: s.candidate.ok_or_else(ApiError::internal)?.into(),
+        })
+    }
+}

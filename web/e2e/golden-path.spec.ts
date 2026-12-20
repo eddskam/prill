@@ -66,4 +66,26 @@ test("a new user evaluates two models end to end", async ({ page }) => {
   await expect(
     page.getByRole("row", { name: new RegExp(`arith-${id}`) }).getByText("Completed"),
   ).toBeVisible();
+
+  // Run the eval again and compare the two runs, sample by sample.
+  await page.getByRole("link", { name: "Evals", exact: true }).click();
+  await page.getByRole("link", { name: `arith-${id}` }).click();
+  await page.getByRole("link", { name: "Run this eval" }).click();
+  await expect(models.first()).toBeVisible();
+  for (let i = 0; i < n; i++) await models.nth(i).click();
+  await page.getByRole("button", { name: "Start run" }).click();
+  await expect(page).toHaveURL(/\/runs\/[0-9a-f-]{36}$/);
+  await expect(page.getByText("Completed").first()).toBeVisible({ timeout: 90_000 });
+  await page.getByRole("button", { name: "Compare with…" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("link", { name: new RegExp(`arith-${id}`) })
+    .click();
+  await expect(page).toHaveURL(/\/runs\/[0-9a-f-]{36}\/compare\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole("heading", { name: "Comparing two runs" })).toBeVisible();
+  await expect(page.getByTestId("pair-card")).toHaveCount(n);
+  // Regressions if any, else every sample; either way at least one row.
+  await expect(page.getByTestId("compared-row").first()).toBeVisible();
+  await page.getByRole("tab", { name: /All/ }).click();
+  await expect(page.getByTestId("compared-row")).toHaveCount(8);
 });

@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT sample_id AS \"sample_id!\", sample_ordinal AS \"sample_ordinal!\", change AS \"change!\",\n                  score_delta, magnitude AS \"magnitude!\"\n           FROM (\n             SELECT b.sample_id, b.sample_ordinal,\n                    CASE WHEN b.outcome = 'errored' OR c.outcome = 'errored' THEN 'errored'\n                         WHEN b.outcome = 'passed' AND c.outcome = 'failed' THEN 'regressed'\n                         WHEN b.outcome = 'failed' AND c.outcome = 'passed' THEN 'improved'\n                         ELSE 'unchanged' END AS change,\n                    c.score - b.score AS score_delta,\n                    coalesce(abs(c.score - b.score), -1) AS magnitude\n             FROM task_results b\n             JOIN task_results c\n               ON c.run_id = $3 AND c.provider_model_id = $4 AND c.sample_id = b.sample_id\n             WHERE b.run_id = $1 AND b.provider_model_id = $2\n           ) s\n           WHERE ($5::text IS NULL OR change = $5)\n             AND ($6::float8 IS NULL OR magnitude < $6 OR (magnitude = $6 AND sample_ordinal > $7))\n           ORDER BY magnitude DESC, sample_ordinal\n           LIMIT $8",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sample_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "task_results",
+            "name": "sample_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sample_ordinal!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "task_results",
+            "name": "sample_ordinal"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "change!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "score_delta",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "magnitude!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Float8",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "abaf46fbfda8ac6a538e2411571667a7641eff41126edd94e7b3b0fe841d9046"
+}

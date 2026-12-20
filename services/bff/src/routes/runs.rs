@@ -17,7 +17,10 @@ use tonic::{Code, Status};
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
-use crate::dto::{CreateRun, Outcome, Page, Run, RunDetail, RunProgress, RunSummary, TaskResult};
+use crate::dto::{
+    Change, ComparedSample, CreateRun, Outcome, Page, Run, RunComparison, RunDetail, RunProgress, RunSummary,
+    TaskResult,
+};
 use crate::error::{ApiError, ApiResult};
 use crate::extract::{JsonBody, QueryParams};
 use crate::hub::Subscription;
@@ -202,6 +205,124 @@ pub async fn results(
             pending_run(&state, user.caller(), &run_id, s).await?;
             Ok(Json(Page::new(Vec::new(), String::new())))
         }
+    }
+}
+
+// ---------- comparing two runs ----------
+
+/// Both runs, if the caller may see them and they can be compared: two
+/// different runs of the same dataset version (samples are matched by id).
+async fn comparable(
+    state: &AppState,
+    caller: Option<pb::Caller>,
+    base: &str,
+    candidate: &str,
+) -> ApiResult<(Run, Run)> {
+    run_uuid(base)?;
+    run_uuid(candidate)?;
+    if base == candidate {
+        return Err(ApiError::bad_request("pick two different runs to compare"));
+    }
+    let get = |run_id: &str| {
+        let mut orchestrator = state.orchestrator.clone();
+        let req = opb::GetRunRequest { caller: caller.clone(), run_id: run_id.into() };
+        async move { orchestrator.get_run(req).await }
+    };
+    let (b, c) = tokio::join!(get(base), get(candidate));
+    let base: Run = b?.into_inner().run.ok_or_else(ApiError::internal)?.try_into()?;
+    let candidate: Run = c?.into_inner().run.ok_or_else(ApiError::internal)?.try_into()?;
+    if base.dataset_version_id != candidate.dataset_version_id {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "these runs use different dataset versions; only runs of the same version can be compared, sample by sample",
+        ));
+    }
+    Ok((base, candidate))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct CompareQuery {
+    /// `base_model:candidate_model` pairs, comma-separated. Default: every
+    /// model both runs share.
+    pairs: Option<String>,
+}
+
+fn parse_pairs(s: Option<&str>) -> ApiResult<Vec<rpb::ModelPair>> {
+    s.unwrap_or_default()
+        .split(',')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (b, c) = p.split_once(':').ok_or_else(|| {
+                ApiError::bad_request("pairs are base_model_id:candidate_model_id, comma-separated")
+            })?;
+            Ok(rpb::ModelPair { base_model_id: b.into(), candidate_model_id: c.into() })
+        })
+        .collect()
+}
+
+/// Two runs of the same dataset version, model by model: how many samples
+/// regressed (passed, then failed), improved, errored or stayed the same.
+pub async fn compare(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((base_id, candidate_id)): Path<(String, String)>,
+    QueryParams(q): QueryParams<CompareQuery>,
+) -> ApiResult<Json<RunComparison>> {
+    let pairs = parse_pairs(q.pairs.as_deref())?;
+    let (base, candidate) = comparable(&state, user.caller(), &base_id, &candidate_id).await?;
+    let req = rpb::CompareRunsRequest {
+        caller: user.caller(),
+        base_run_id: base_id,
+        candidate_run_id: candidate_id,
+        pairs,
+    };
+    let comparison = match state.results.clone().compare_runs(req).await {
+        Ok(c) => Some(c.into_inner()),
+        // Both runs exist (the Orchestrator said so); the Results service
+        // hasn't heard of one yet, so there's nothing to compare so far.
+        Err(s) if s.code() == Code::NotFound => None,
+        Err(s) => return Err(s.into()),
+    };
+    Ok(Json(RunComparison::new(base, candidate, comparison)))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ComparedSamplesQuery {
+    base_model_id: String,
+    candidate_model_id: String,
+    change: Option<Change>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+/// The samples behind one pair's counts, biggest score change first.
+pub async fn compared_samples(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((base_id, candidate_id)): Path<(String, String)>,
+    QueryParams(q): QueryParams<ComparedSamplesQuery>,
+) -> ApiResult<Json<Page<ComparedSample>>> {
+    comparable(&state, user.caller(), &base_id, &candidate_id).await?;
+    let req = rpb::ListComparedSamplesRequest {
+        caller: user.caller(),
+        base_run_id: base_id,
+        candidate_run_id: candidate_id,
+        base_model_id: q.base_model_id,
+        candidate_model_id: q.candidate_model_id,
+        change: q.change.map_or(rpb::Change::Unspecified, Change::to_proto) as i32,
+        page: Some(pb::PageRequest { limit: q.limit.unwrap_or(0), cursor: q.cursor.unwrap_or_default() }),
+    };
+    match state.results.clone().list_compared_samples(req).await {
+        Ok(r) => {
+            let r = r.into_inner();
+            let samples = r.samples.into_iter().map(TryInto::try_into).collect::<Result<_, _>>()?;
+            Ok(Json(Page::new(samples, r.next_cursor)))
+        }
+        Err(s) if s.code() == Code::NotFound => Ok(Json(Page::new(Vec::new(), String::new()))),
+        Err(s) => Err(s.into()),
     }
 }
 

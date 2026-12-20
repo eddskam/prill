@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::error::{Result, ResultsError};
 use crate::model::{self, Caller};
 use crate::progress;
-use crate::repo::{self, ModelRow, ResultRow, RunRow};
+use crate::repo::{self, ComparisonCounts, ModelRow, ResultRow, RunRow, Side};
 
 #[derive(Clone)]
 pub struct ResultsGrpc {
@@ -119,6 +119,189 @@ impl ResultsGrpc {
     }
 }
 
+/// At most this many model pairs in one comparison.
+const MAX_PAIRS: usize = 16;
+
+impl ResultsGrpc {
+    /// Both runs, if the caller may see them, and not the same run.
+    async fn visible_pair(
+        &self,
+        caller: Option<prill_proto::catalog::v1::Caller>,
+        base: &str,
+        candidate: &str,
+    ) -> Result<(RunRow, RunRow)> {
+        let base = self.visible_run(caller.clone(), base).await?;
+        let candidate = self.visible_run(caller, candidate).await?;
+        if base.id == candidate.id {
+            return Err(ResultsError::invalid("can't compare a run with itself"));
+        }
+        Ok((base, candidate))
+    }
+
+    async fn compare_runs(&self, r: pb::CompareRunsRequest) -> Result<pb::RunComparison> {
+        let (base, candidate) = self.visible_pair(r.caller, &r.base_run_id, &r.candidate_run_id).await?;
+        let base_models = repo::run_models(&self.pool, base.id).await?;
+        let candidate_models = repo::run_models(&self.pool, candidate.id).await?;
+        let pairs = choose_pairs(&r.pairs, &base_models, &candidate_models)?;
+
+        let mut compared = Vec::with_capacity(pairs.len());
+        for (b, c) in pairs {
+            let counts = repo::compare_counts(
+                &self.pool,
+                Side { run_id: base.id, model_id: b.provider_model_id },
+                Side { run_id: candidate.id, model_id: c.provider_model_id },
+            )
+            .await?;
+            compared.push(pair_comparison(b, c, &counts));
+        }
+        Ok(pb::RunComparison {
+            base_run_id: base.id.to_string(),
+            candidate_run_id: candidate.id.to_string(),
+            base_models: base_models.iter().map(progress::model_progress).collect(),
+            candidate_models: candidate_models.iter().map(progress::model_progress).collect(),
+            pairs: compared,
+        })
+    }
+
+    async fn list_compared_samples(
+        &self,
+        r: pb::ListComparedSamplesRequest,
+    ) -> Result<pb::ListComparedSamplesResponse> {
+        let (base, candidate) = self.visible_pair(r.caller, &r.base_run_id, &r.candidate_run_id).await?;
+        let base = Side { run_id: base.id, model_id: id::parse_id("base_model_id", &r.base_model_id)? };
+        let candidate = Side {
+            run_id: candidate.id,
+            model_id: id::parse_id("candidate_model_id", &r.candidate_model_id)?,
+        };
+        let change = match pb::Change::try_from(r.change) {
+            Ok(pb::Change::Unspecified) => None,
+            Ok(c) => Some(change_name(c)),
+            Err(_) => return Err(ResultsError::invalid("unknown change filter")),
+        };
+        let page = r.page.unwrap_or_default();
+        let limit = cursor::page_limit(page.limit);
+        let after = match page.cursor.as_str() {
+            "" => None,
+            c => Some(parse_compare_key(&cursor::decode(c)?)?),
+        };
+        let mut rows =
+            repo::compared_samples(&self.pool, base, candidate, change, after, i64::from(limit) + 1).await?;
+        let next_cursor = if rows.len() > limit as usize {
+            rows.truncate(limit as usize);
+            rows.last().map(|l| cursor::encode(&format!("{}:{}", l.magnitude, l.sample_ordinal)))
+        } else {
+            None
+        };
+
+        let ids: Vec<Uuid> = rows.iter().map(|r| r.sample_id).collect();
+        let mut base_results = by_sample(repo::results_for_samples(&self.pool, base, &ids).await?);
+        let mut candidate_results = by_sample(repo::results_for_samples(&self.pool, candidate, &ids).await?);
+        let samples = rows
+            .into_iter()
+            .map(|row| pb::ComparedSample {
+                sample_id: row.sample_id.to_string(),
+                sample_ordinal: u32::try_from(row.sample_ordinal).unwrap_or(0),
+                change: change_from_name(&row.change) as i32,
+                score_delta: row.score_delta,
+                base: base_results.remove(&row.sample_id).map(task_result),
+                candidate: candidate_results.remove(&row.sample_id).map(task_result),
+            })
+            .collect();
+        Ok(pb::ListComparedSamplesResponse { samples, next_cursor: next_cursor.unwrap_or_default() })
+    }
+}
+
+/// The pairs asked for, or else every model both runs share (in the base
+/// run's order), each paired with itself.
+fn choose_pairs<'a>(
+    asked: &[pb::ModelPair],
+    base: &'a [ModelRow],
+    candidate: &'a [ModelRow],
+) -> Result<Vec<(&'a ModelRow, &'a ModelRow)>> {
+    let find = |models: &'a [ModelRow], field: &'static str, id: &str| -> Result<&'a ModelRow> {
+        let id = id::parse_id(field, id)?;
+        models
+            .iter()
+            .find(|m| m.provider_model_id == id)
+            .ok_or_else(|| ResultsError::invalid(format!("{field} {id} isn't a model of that run")))
+    };
+    if asked.len() > MAX_PAIRS {
+        return Err(ResultsError::invalid(format!("at most {MAX_PAIRS} model pairs")));
+    }
+    if asked.is_empty() {
+        return Ok(base
+            .iter()
+            .filter_map(|b| {
+                candidate.iter().find(|c| c.provider_model_id == b.provider_model_id).map(|c| (b, c))
+            })
+            .take(MAX_PAIRS)
+            .collect());
+    }
+    asked
+        .iter()
+        .map(|p| {
+            Ok((
+                find(base, "base_model_id", &p.base_model_id)?,
+                find(candidate, "candidate_model_id", &p.candidate_model_id)?,
+            ))
+        })
+        .collect()
+}
+
+fn pair_comparison(b: &ModelRow, c: &ModelRow, n: &ComparisonCounts) -> pb::PairComparison {
+    let count = |v: i64| u32::try_from(v).unwrap_or(u32::MAX);
+    #[allow(clippy::cast_precision_loss)] // counts are far below 2^52
+    let rate = |passed: i64, scored: i64| (scored > 0).then(|| passed as f64 / scored as f64);
+    pb::PairComparison {
+        base_model_id: b.provider_model_id.to_string(),
+        base_display_name: progress::display_name(b),
+        candidate_model_id: c.provider_model_id.to_string(),
+        candidate_display_name: progress::display_name(c),
+        compared: count(n.compared),
+        regressed: count(n.regressed),
+        improved: count(n.improved),
+        errored: count(n.errored),
+        unchanged: count(n.unchanged),
+        only_in_base: count(n.only_in_base),
+        only_in_candidate: count(n.only_in_candidate),
+        base_pass_rate: rate(n.base_passed, n.base_scored),
+        candidate_pass_rate: rate(n.candidate_passed, n.candidate_scored),
+        mean_score_delta: n.mean_score_delta,
+    }
+}
+
+fn change_name(c: pb::Change) -> &'static str {
+    match c {
+        pb::Change::Regressed => "regressed",
+        pb::Change::Improved => "improved",
+        pb::Change::Errored => "errored",
+        pb::Change::Unchanged | pb::Change::Unspecified => "unchanged",
+    }
+}
+
+fn change_from_name(s: &str) -> pb::Change {
+    match s {
+        "regressed" => pb::Change::Regressed,
+        "improved" => pb::Change::Improved,
+        "errored" => pb::Change::Errored,
+        _ => pb::Change::Unchanged,
+    }
+}
+
+fn by_sample(rows: Vec<ResultRow>) -> HashMap<Uuid, ResultRow> {
+    rows.into_iter().map(|r| (r.sample_id, r)).collect()
+}
+
+fn parse_compare_key(key: &str) -> Result<(f64, i32)> {
+    let bad = || ResultsError::InvalidArgument("invalid pagination cursor".into());
+    let (magnitude, ordinal) = key.split_once(':').ok_or_else(bad)?;
+    let magnitude: f64 = magnitude.parse().map_err(|_| bad())?;
+    if !magnitude.is_finite() {
+        return Err(bad());
+    }
+    Ok((magnitude, ordinal.parse().map_err(|_| bad())?))
+}
+
 fn parse_key(key: &str) -> Result<(i32, Uuid)> {
     let bad = || ResultsError::InvalidArgument("invalid pagination cursor".into());
     let (ordinal, model) = key.split_once(':').ok_or_else(bad)?;
@@ -222,6 +405,20 @@ impl ResultsService for ResultsGrpc {
     ) -> std::result::Result<Response<pb::ListTaskResultsResponse>, Status> {
         Ok(Response::new(self.list_task_results(req.into_inner()).await?))
     }
+
+    async fn compare_runs(
+        &self,
+        req: Request<pb::CompareRunsRequest>,
+    ) -> std::result::Result<Response<pb::RunComparison>, Status> {
+        Ok(Response::new(self.compare_runs(req.into_inner()).await?))
+    }
+
+    async fn list_compared_samples(
+        &self,
+        req: Request<pb::ListComparedSamplesRequest>,
+    ) -> std::result::Result<Response<pb::ListComparedSamplesResponse>, Status> {
+        Ok(Response::new(self.list_compared_samples(req.into_inner()).await?))
+    }
 }
 
 #[cfg(test)]
@@ -240,6 +437,23 @@ mod tests {
             cost_micros(i64::MAX, i64::MAX, 1, 1),
             u64::try_from((i64::MAX as u128 * 2) / 1_000_000).unwrap()
         );
+    }
+
+    #[test]
+    fn comparison_cursor_keys_round_trip_exactly() {
+        let magnitude = 0.1 + 0.2; // not exactly 0.3: the key must keep every bit
+        assert_eq!(parse_compare_key(&format!("{magnitude}:12")).unwrap(), (magnitude, 12));
+        assert_eq!(parse_compare_key("-1:3").unwrap(), (-1.0, 3));
+        assert!(parse_compare_key("NaN:1").is_err());
+        assert!(parse_compare_key("inf:1").is_err());
+        assert!(parse_compare_key("0.5").is_err());
+    }
+
+    #[test]
+    fn change_names_match_the_sql() {
+        for c in [pb::Change::Regressed, pb::Change::Improved, pb::Change::Errored, pb::Change::Unchanged] {
+            assert_eq!(change_from_name(change_name(c)), c);
+        }
     }
 
     #[test]

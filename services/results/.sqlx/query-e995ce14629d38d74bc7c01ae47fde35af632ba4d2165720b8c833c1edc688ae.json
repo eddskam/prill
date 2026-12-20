@@ -1,0 +1,103 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH b AS (SELECT sample_id, outcome, score FROM task_results\n                      WHERE run_id = $1 AND provider_model_id = $2),\n                c AS (SELECT sample_id, outcome, score FROM task_results\n                      WHERE run_id = $3 AND provider_model_id = $4)\n           SELECT\n             count(*) FILTER (WHERE b.outcome IS NOT NULL AND c.outcome IS NOT NULL) AS \"compared!\",\n             count(*) FILTER (WHERE b.outcome = 'passed' AND c.outcome = 'failed') AS \"regressed!\",\n             count(*) FILTER (WHERE b.outcome = 'failed' AND c.outcome = 'passed') AS \"improved!\",\n             count(*) FILTER (WHERE b.outcome IS NOT NULL AND c.outcome IS NOT NULL\n                              AND (b.outcome = 'errored' OR c.outcome = 'errored')) AS \"errored!\",\n             count(*) FILTER (WHERE b.outcome = c.outcome AND b.outcome <> 'errored') AS \"unchanged!\",\n             count(*) FILTER (WHERE c.outcome IS NULL) AS \"only_in_base!\",\n             count(*) FILTER (WHERE b.outcome IS NULL) AS \"only_in_candidate!\",\n             count(*) FILTER (WHERE c.outcome IS NOT NULL AND b.outcome = 'passed') AS \"base_passed!\",\n             count(*) FILTER (WHERE c.outcome IS NOT NULL AND b.outcome IN ('passed', 'failed')) AS \"base_scored!\",\n             count(*) FILTER (WHERE b.outcome IS NOT NULL AND c.outcome = 'passed') AS \"candidate_passed!\",\n             count(*) FILTER (WHERE b.outcome IS NOT NULL AND c.outcome IN ('passed', 'failed'))\n               AS \"candidate_scored!\",\n             avg(c.score - b.score) AS mean_score_delta\n           FROM b FULL JOIN c ON b.sample_id = c.sample_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "compared!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "regressed!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "improved!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "errored!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "unchanged!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "only_in_base!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "only_in_candidate!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "base_passed!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "base_scored!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "candidate_passed!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "candidate_scored!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "mean_score_delta",
+        "type_info": "Float8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "e995ce14629d38d74bc7c01ae47fde35af632ba4d2165720b8c833c1edc688ae"
+}

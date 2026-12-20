@@ -7,6 +7,7 @@ import { isActive, useCancelRun, useRerunErrors, useRun, useRunSummary } from "@
 import type { RunDetail } from "@/api/types";
 import { ErrorState, errorMessage, PageHeader, PageLoading } from "@/components/app/States";
 import { StatusBadge } from "@/components/runs/badges";
+import { CompareWithButton } from "@/components/runs/CompareWithButton";
 import { LiveProgress } from "@/components/runs/LiveProgress";
 import { ResultsSection } from "@/components/runs/ResultsSection";
 import { SummarySection } from "@/components/runs/SummarySection";
@@ -79,11 +80,14 @@ export function RunPage() {
           </span>
         }
         actions={
-          running ? (
-            <CancelButton run={r} />
-          ) : errored > 0 ? (
-            <RerunErrorsButton runId={r.id} errored={errored} />
-          ) : null
+          <>
+            <CompareWithButton run={r} />
+            {running ? (
+              <CancelButton run={r} />
+            ) : errored > 0 ? (
+              <RerunErrorsButton runId={r.id} errored={errored} />
+            ) : null}
+          </>
         }
       />
       <div className="grid gap-6">

@@ -168,6 +168,8 @@ pub fn router(state: AppState, request_timeout: Duration, web_dir: Option<&Path>
         .route("/runs/{id}/summary", get(runs::summary))
         .route("/runs/{id}/results", get(runs::results))
         .route("/runs/{id}/events", get(runs::events))
+        .route("/runs/{base}/compare/{candidate}", get(runs::compare))
+        .route("/runs/{base}/compare/{candidate}/samples", get(runs::compared_samples))
         // Every matched route is counted and timed, and names its span.
         .route_layer(middleware::from_fn(observe))
         // Unknown API paths are JSON 404s, never the web app's index page.

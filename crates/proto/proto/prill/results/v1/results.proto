@@ -15,6 +15,13 @@ service ResultsService {
   rpc GetRunSummary(GetRunSummaryRequest) returns (RunSummary);
   // Per-sample results, paged.
   rpc ListTaskResults(ListTaskResultsRequest) returns (ListTaskResultsResponse);
+  // Two runs side by side: per pair of models, how many samples got better,
+  // got worse, errored or stayed the same. Samples are matched by id, so
+  // the runs must use the same dataset version (the caller checks; this
+  // service doesn't know versions).
+  rpc CompareRuns(CompareRunsRequest) returns (RunComparison);
+  // The samples behind one pair's counts, biggest score change first.
+  rpc ListComparedSamples(ListComparedSamplesRequest) returns (ListComparedSamplesResponse);
 }
 
 enum RunState {
@@ -151,4 +158,90 @@ message TaskResult {
   uint32 attempt = 16;
   string worker_id = 17;
   int64 finished_at_ms = 18;
+}
+
+// ---------- comparing two runs ----------
+
+// One model of the base run against one of the candidate run.
+message ModelPair {
+  string base_model_id = 1;
+  string candidate_model_id = 2;
+}
+
+message CompareRunsRequest {
+  prill.catalog.v1.Caller caller = 1;
+  string base_run_id = 2;
+  string candidate_run_id = 3;
+  // Empty: every model the two runs share, each paired with itself.
+  repeated ModelPair pairs = 4;
+}
+
+message RunComparison {
+  string base_run_id = 1;
+  string candidate_run_id = 2;
+  // Each run's models, in run order, for choosing other pairs.
+  repeated ModelProgress base_models = 3;
+  repeated ModelProgress candidate_models = 4;
+  repeated PairComparison pairs = 5;
+}
+
+// How one sample's outcome changed from the base run to the candidate run.
+enum Change {
+  // In a filter: every change.
+  CHANGE_UNSPECIFIED = 0;
+  // Passed, then failed.
+  CHANGE_REGRESSED = 1;
+  // Failed, then passed.
+  CHANGE_IMPROVED = 2;
+  // Errored in either run, so there's no pair of scores to compare.
+  CHANGE_ERRORED = 3;
+  // Passed both times, or failed both times (the score may still differ).
+  CHANGE_UNCHANGED = 4;
+}
+
+message PairComparison {
+  string base_model_id = 1;
+  string base_display_name = 2;
+  string candidate_model_id = 3;
+  string candidate_display_name = 4;
+  // Samples with a result in both runs: regressed + improved + errored + unchanged.
+  uint32 compared = 5;
+  uint32 regressed = 6;
+  uint32 improved = 7;
+  uint32 errored = 8;
+  uint32 unchanged = 9;
+  // Samples with a result in one run only: a re-run of errors covers only
+  // those, and a run still going hasn't reached the rest.
+  uint32 only_in_base = 10;
+  uint32 only_in_candidate = 11;
+  // Pass rates over the compared samples each run scored.
+  optional double base_pass_rate = 12;
+  optional double candidate_pass_rate = 13;
+  // Mean of (candidate score - base score) over samples scored in both.
+  optional double mean_score_delta = 14;
+}
+
+message ListComparedSamplesRequest {
+  prill.catalog.v1.Caller caller = 1;
+  string base_run_id = 2;
+  string candidate_run_id = 3;
+  string base_model_id = 4;
+  string candidate_model_id = 5;
+  Change change = 6;
+  prill.catalog.v1.PageRequest page = 7;
+}
+
+message ListComparedSamplesResponse {
+  repeated ComparedSample samples = 1;
+  string next_cursor = 2;
+}
+
+message ComparedSample {
+  string sample_id = 1;
+  uint32 sample_ordinal = 2;
+  Change change = 3;
+  // candidate score - base score; absent unless both were scored.
+  optional double score_delta = 4;
+  TaskResult base = 5;
+  TaskResult candidate = 6;
 }

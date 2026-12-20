@@ -14,6 +14,8 @@ import {
 
 import { ApiError, http, query } from "./client";
 import type {
+  Change,
+  ComparedSample,
   CreateEval,
   CreateProviderModel,
   CreateRun,
@@ -31,6 +33,7 @@ import type {
   PromptPreview,
   ProviderModel,
   Run,
+  RunComparison,
   RunDetail,
   RunSummary,
   Sample,
@@ -55,6 +58,10 @@ export const keys = {
   progress: (id: string) => ["runs", id, "progress"] as const,
   summary: (id: string) => ["runs", id, "summary"] as const,
   results: (id: string, filter: ResultsFilter) => ["runs", id, "results", filter] as const,
+  comparison: (base: string, candidate: string, pairs: string) =>
+    ["runs", base, "compare", candidate, pairs] as const,
+  compared: (base: string, candidate: string, filter: ComparedFilter) =>
+    ["runs", base, "compare", candidate, "samples", filter] as const,
 };
 
 /** A cursor-paged list; `fetchNextPage` loads the next page. */
@@ -337,4 +344,64 @@ export function useRunResults(id: string, filter: ResultsFilter, live = false) {
     getNextPageParam: (last) => last.next_cursor,
     placeholderData: keepPreviousData,
   });
+}
+
+// ---------- comparing two runs ----------
+
+/** A model pair, `base_model_id:candidate_model_id`. */
+export type PairKey = `${string}:${string}`;
+
+/**
+ * Two runs of the same dataset version. `pairs`: the model pairs to
+ * compare; empty for every model both runs used. Refreshes every few
+ * seconds while either run is going.
+ */
+export function useComparison(base: string, candidate: string, pairs: PairKey[]) {
+  const joined = pairs.join(",");
+  return useQuery({
+    queryKey: keys.comparison(base, candidate, joined),
+    queryFn: () =>
+      http.get<RunComparison>(`/runs/${base}/compare/${candidate}${query({ pairs: joined || undefined })}`),
+    placeholderData: keepPreviousData,
+    refetchInterval: (q) => {
+      const c = q.state.data;
+      return c && (isActive(c.base.status) || isActive(c.candidate.status)) ? 5000 : false;
+    },
+    retry: (n, e) => !(e instanceof ApiError && e.status < 500) && n < 2,
+  });
+}
+
+export type ComparedFilter = { baseModelId: string; candidateModelId: string; change?: Change };
+
+/** The samples behind one pair's counts, biggest score change first. */
+export function useComparedSamples(
+  base: string,
+  candidate: string,
+  filter: ComparedFilter | undefined,
+  live = false,
+) {
+  return useInfiniteQuery({
+    enabled: filter !== undefined,
+    refetchInterval: live ? 5000 : false,
+    queryKey: keys.compared(base, candidate, filter ?? { baseModelId: "", candidateModelId: "" }),
+    queryFn: ({ pageParam }) =>
+      http.get<Page<ComparedSample>>(
+        `/runs/${base}/compare/${candidate}/samples${query({
+          base_model_id: filter?.baseModelId,
+          candidate_model_id: filter?.candidateModelId,
+          change: filter?.change,
+          cursor: pageParam,
+          limit: 50,
+        })}`,
+      ),
+    initialPageParam: "",
+    getNextPageParam: (last) => last.next_cursor,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** The comparison page for two runs: the older one is the base. */
+export function comparePath(a: Pick<Run, "id" | "created_at">, b: Pick<Run, "id" | "created_at">) {
+  const [base, candidate] = a.created_at <= b.created_at ? [a, b] : [b, a];
+  return `/runs/${base.id}/compare/${candidate.id}`;
 }
