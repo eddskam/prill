@@ -5,6 +5,8 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
+use crate::service::cost_micros;
+
 // ---------- writes (from Kafka) ----------
 
 pub struct StartedRun<'a> {
@@ -271,27 +273,19 @@ pub async fn record_result(pool: &PgPool, r: &NewResult<'_>) -> sqlx::Result<Opt
     Ok(Some(RecordedCost {
         model: model.display_name.unwrap_or_default(),
         cost_micros: cost_micros(
-            r.input_tokens,
-            r.output_tokens,
+            i64::from(r.input_tokens),
+            i64::from(r.output_tokens),
             model.price_in_micros_per_mtok,
             model.price_out_micros_per_mtok,
         ),
         judge: run.judge_display_name.unwrap_or_default(),
         judge_cost_micros: cost_micros(
-            r.judge_input_tokens,
-            r.judge_output_tokens,
+            i64::from(r.judge_input_tokens),
+            i64::from(r.judge_output_tokens),
             run.judge_price_in_micros_per_mtok,
             run.judge_price_out_micros_per_mtok,
         ),
     }))
-}
-
-/// Micro-USD for some tokens at per-million-token prices (in micro-USD).
-fn cost_micros(input: i32, output: i32, price_in: i64, price_out: i64) -> u64 {
-    let micros = (i128::from(input.max(0)) * i128::from(price_in.max(0))
-        + i128::from(output.max(0)) * i128::from(price_out.max(0)))
-        / 1_000_000;
-    u64::try_from(micros).unwrap_or(u64::MAX)
 }
 
 // ---------- reads ----------
@@ -492,16 +486,142 @@ pub async fn list_results(
     .await
 }
 
-#[cfg(test)]
-mod tests {
-    use super::cost_micros;
+// ---------- comparing two runs ----------
 
-    #[test]
-    fn cost_is_tokens_times_price_per_million() {
-        // 1,000 in at $3/MTok + 500 out at $15/MTok = $0.003 + $0.0075.
-        assert_eq!(cost_micros(1_000, 500, 3_000_000, 15_000_000), 10_500);
-        assert_eq!(cost_micros(1_000, 500, 0, 0), 0);
-        // Negative inputs (never sent, but i32 allows them) cost nothing.
-        assert_eq!(cost_micros(-5, -5, 3_000_000, 15_000_000), 0);
-    }
+/// One side of a comparison: a model's results in a run.
+#[derive(Debug, Clone, Copy)]
+pub struct Side {
+    pub run_id: Uuid,
+    pub model_id: Uuid,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct ComparisonCounts {
+    pub compared: i64,
+    pub regressed: i64,
+    pub improved: i64,
+    pub errored: i64,
+    pub unchanged: i64,
+    pub only_in_base: i64,
+    pub only_in_candidate: i64,
+    pub base_passed: i64,
+    pub base_scored: i64,
+    pub candidate_passed: i64,
+    pub candidate_scored: i64,
+    pub mean_score_delta: Option<f64>,
+}
+
+/// How each sample changed between the two sides, counted. The outcome
+/// rules are the same as `compared_samples`' `change` column.
+pub async fn compare_counts(
+    db: impl PgExecutor<'_>,
+    base: Side,
+    candidate: Side,
+) -> sqlx::Result<ComparisonCounts> {
+    sqlx::query_as!(
+        ComparisonCounts,
+        r#"WITH b AS (SELECT sample_id, outcome, score FROM task_results
+                      WHERE run_id = $1 AND provider_model_id = $2),
+                c AS (SELECT sample_id, outcome, score FROM task_results
+                      WHERE run_id = $3 AND provider_model_id = $4)
+           SELECT
+             count(*) FILTER (WHERE b.outcome IS NOT NULL AND c.outcome IS NOT NULL) AS "compared!",
+             count(*) FILTER (WHERE b.outcome = 'passed' AND c.outcome = 'failed') AS "regressed!",
+             count(*) FILTER (WHERE b.outcome = 'failed' AND c.outcome = 'passed') AS "improved!",
+             count(*) FILTER (WHERE b.outcome IS NOT NULL AND c.outcome IS NOT NULL
+                              AND (b.outcome = 'errored' OR c.outcome = 'errored')) AS "errored!",
+             count(*) FILTER (WHERE b.outcome = c.outcome AND b.outcome <> 'errored') AS "unchanged!",
+             count(*) FILTER (WHERE c.outcome IS NULL) AS "only_in_base!",
+             count(*) FILTER (WHERE b.outcome IS NULL) AS "only_in_candidate!",
+             count(*) FILTER (WHERE c.outcome IS NOT NULL AND b.outcome = 'passed') AS "base_passed!",
+             count(*) FILTER (WHERE c.outcome IS NOT NULL AND b.outcome IN ('passed', 'failed')) AS "base_scored!",
+             count(*) FILTER (WHERE b.outcome IS NOT NULL AND c.outcome = 'passed') AS "candidate_passed!",
+             count(*) FILTER (WHERE b.outcome IS NOT NULL AND c.outcome IN ('passed', 'failed'))
+               AS "candidate_scored!",
+             avg(c.score - b.score) AS mean_score_delta
+           FROM b FULL JOIN c ON b.sample_id = c.sample_id"#,
+        base.run_id,
+        base.model_id,
+        candidate.run_id,
+        candidate.model_id
+    )
+    .fetch_one(db)
+    .await
+}
+
+/// One sample in both runs: how it changed, and the page key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComparedRow {
+    pub sample_id: Uuid,
+    pub sample_ordinal: i32,
+    pub change: String,
+    pub score_delta: Option<f64>,
+    /// `|score_delta|`, or -1 without one: the sort key, largest first.
+    pub magnitude: f64,
+}
+
+/// One page of samples present in both runs, biggest score change first
+/// (then in dataset order), after the `(magnitude, ordinal)` key.
+pub async fn compared_samples(
+    db: impl PgExecutor<'_>,
+    base: Side,
+    candidate: Side,
+    change: Option<&str>,
+    after: Option<(f64, i32)>,
+    limit: i64,
+) -> sqlx::Result<Vec<ComparedRow>> {
+    let (after_magnitude, after_ordinal) = after.unzip();
+    sqlx::query_as!(
+        ComparedRow,
+        r#"SELECT sample_id AS "sample_id!", sample_ordinal AS "sample_ordinal!", change AS "change!",
+                  score_delta, magnitude AS "magnitude!"
+           FROM (
+             SELECT b.sample_id, b.sample_ordinal,
+                    CASE WHEN b.outcome = 'errored' OR c.outcome = 'errored' THEN 'errored'
+                         WHEN b.outcome = 'passed' AND c.outcome = 'failed' THEN 'regressed'
+                         WHEN b.outcome = 'failed' AND c.outcome = 'passed' THEN 'improved'
+                         ELSE 'unchanged' END AS change,
+                    c.score - b.score AS score_delta,
+                    coalesce(abs(c.score - b.score), -1) AS magnitude
+             FROM task_results b
+             JOIN task_results c
+               ON c.run_id = $3 AND c.provider_model_id = $4 AND c.sample_id = b.sample_id
+             WHERE b.run_id = $1 AND b.provider_model_id = $2
+           ) s
+           WHERE ($5::text IS NULL OR change = $5)
+             AND ($6::float8 IS NULL OR magnitude < $6 OR (magnitude = $6 AND sample_ordinal > $7))
+           ORDER BY magnitude DESC, sample_ordinal
+           LIMIT $8"#,
+        base.run_id,
+        base.model_id,
+        candidate.run_id,
+        candidate.model_id,
+        change,
+        after_magnitude,
+        after_ordinal,
+        limit
+    )
+    .fetch_all(db)
+    .await
+}
+
+/// A side's results for some samples, in no particular order.
+pub async fn results_for_samples(
+    db: impl PgExecutor<'_>,
+    side: Side,
+    sample_ids: &[Uuid],
+) -> sqlx::Result<Vec<ResultRow>> {
+    sqlx::query_as!(
+        ResultRow,
+        r#"SELECT task_id, provider_model_id, sample_id, sample_ordinal, attempt, worker_id, prompt, expected,
+                  outcome, output, score, score_detail, latency_ms, input_tokens, output_tokens, error_kind,
+                  error_message, finished_at
+           FROM task_results
+           WHERE run_id = $1 AND provider_model_id = $2 AND sample_id = ANY($3)"#,
+        side.run_id,
+        side.model_id,
+        sample_ids
+    )
+    .fetch_all(db)
+    .await
 }

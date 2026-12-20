@@ -396,6 +396,116 @@ async fn a_run_is_watched_live_and_its_results_read_back() {
     let res = http.post(api(&format!("/runs/{stuck_id}/rerun-errors"))).send().await.unwrap();
     assert_eq!(res.status(), StatusCode::CONFLICT);
 
+    // Comparing: the same eval again, on the free model only.
+    let get_json = |url: String| {
+        let http = http.clone();
+        async move { http.get(url).send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let again: Value = http
+        .post(api("/runs"))
+        .json(&json!({"eval_id": eval["eval_id"], "model_ids": [free.id]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let again_id = again["id"].as_str().unwrap().to_owned();
+    eventually(Duration::from_secs(30), "the second run to complete", || {
+        let url = api(&format!("/runs/{again_id}/summary"));
+        let get_json = &get_json;
+        async move { (get_json(url).await["progress"]["state"] == "completed").then_some(()) }
+    })
+    .await;
+    let compare = api(&format!("/runs/{run_id}/compare/{again_id}"));
+    let cmp = get_json(compare.clone()).await;
+    assert_eq!(
+        (cmp["base"]["id"].as_str(), cmp["candidate"]["id"].as_str()),
+        (Some(&*run_id), Some(&*again_id))
+    );
+    assert_eq!(cmp["base_models"].as_array().unwrap().len(), 2);
+    // Only the model both runs used is paired by default. The mock is always right.
+    let pairs = cmp["pairs"].as_array().unwrap();
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0]["base_model_id"], free.id.as_str());
+    assert_eq!(
+        (
+            &pairs[0]["compared"],
+            &pairs[0]["unchanged"],
+            &pairs[0]["regressed"],
+            &pairs[0]["mean_score_delta"]
+        ),
+        (&json!(10), &json!(10), &json!(0), &json!(0.0))
+    );
+    // Any pair can be chosen.
+    let cmp = get_json(format!("{compare}?pairs={}:{}", paid.id, free.id)).await;
+    assert_eq!(
+        (&cmp["pairs"][0]["base_display_name"], &cmp["pairs"][0]["compared"]),
+        (&json!("mock-paid"), &json!(10))
+    );
+    let samples = |query: String| {
+        get_json(format!("{compare}/samples?base_model_id={}&candidate_model_id={}{query}", free.id, free.id))
+    };
+    let page = samples("&change=unchanged&limit=4".into()).await;
+    assert_eq!(page["items"].as_array().unwrap().len(), 4);
+    let item = &page["items"][0];
+    assert_eq!((&item["change"], &item["score_delta"]), (&json!("unchanged"), &json!(0.0)));
+    assert_eq!(item["base"]["prompt"], item["candidate"]["prompt"]);
+    assert!(page["next_cursor"].is_string());
+    assert_eq!(samples("&change=regressed".into()).await["items"], json!([]));
+    let res = http
+        .get(format!(
+            "{compare}/samples?base_model_id={}&candidate_model_id={}&change=worse",
+            free.id, free.id
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Only two different runs of one dataset version, that the caller may see.
+    let res = http.get(api(&format!("/runs/{run_id}/compare/{run_id}"))).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = stranger.get(compare.clone()).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let form = Form::new()
+        .text("name", "other")
+        .part("file", Part::bytes(arithmetic_jsonl(2)).file_name("other.jsonl"));
+    let other_dv: Value =
+        http.post(api("/datasets")).multipart(form).send().await.unwrap().json().await.unwrap();
+    let other_eval: Value = http
+        .post(api("/evals"))
+        .json(&json!({
+            "name": "other",
+            "dataset_version_id": other_dv["id"],
+            "prompt_template": "Q: {{input}}",
+            "scorer": {"type": "exact_match", "config": {}},
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let other: Value = http
+        .post(api("/runs"))
+        .json(&json!({"eval_id": other_eval["eval_id"], "model_ids": [free.id]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let res = http
+        .get(api(&format!("/runs/{run_id}/compare/{}", other["id"].as_str().unwrap())))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(
+        res.json::<Value>().await.unwrap()["error"]["message"].as_str().unwrap().contains("dataset version")
+    );
+
     shutdown.cancel();
     orch.await.unwrap().unwrap();
     results_server.await.unwrap().unwrap();

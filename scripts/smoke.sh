@@ -127,6 +127,23 @@ echo "$JSUM" | jq -e '.progress.state == "completed" and .judge.cost_micros > 0 
   || { echo "the judged run didn't complete with its judge's cost" >&2; exit 1; }
 call "$BASE/runs/$JRUN_ID/results?limit=2" | jq -r '.items[] | "  #\(.sample_ordinal) got \(.output)  judge: \(.score_detail)"'
 
+step "compare: eval v2 (regex) against v1 (exact match), sample by sample"
+RUN2_ID=$(call -X POST "$BASE/runs" -H 'content-type: application/json' \
+  -d "{\"eval_id\": \"$EVAL_ID\", \"eval_version\": 2, \"model_ids\": $MODEL_IDS}" | jq -r .id)
+for _ in $(seq 1 60); do
+  [[ $(call "$BASE/runs/$RUN2_ID/summary" | jq -r .progress.state) == completed ]] && break
+  sleep 1
+done
+CMP=$(call "$BASE/runs/$RUN_ID/compare/$RUN2_ID")
+echo "$CMP" | jq -r '.pairs[] | "  \(.base_display_name): \(.regressed) regressed, \(.improved) improved, \(.errored) errored, \(.unchanged) unchanged; pass rate \(.base_pass_rate) -> \(.candidate_pass_rate)"'
+echo "$CMP" | jq -e '(.pairs | length) == 2 and all(.pairs[]; .compared == 8 and .regressed + .improved + .errored + .unchanged == 8)' >/dev/null \
+  || { echo "the comparison didn't pair both models over all 8 samples" >&2; exit 1; }
+FIRST=$(echo "$CMP" | jq -r '.pairs[0].base_model_id')
+N=$(call "$BASE/runs/$RUN_ID/compare/$RUN2_ID/samples?base_model_id=$FIRST&candidate_model_id=$FIRST&limit=100" | jq '.items | length')
+[[ $N == 8 ]] || { echo "expected 8 compared samples, got $N" >&2; exit 1; }
+CODE=$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" "$BASE/runs/$RUN_ID/compare/$RUN_ID")
+[[ $CODE == 400 ]] || { echo "comparing a run with itself should be a 400, got $CODE" >&2; exit 1; }
+
 step "one trace follows the run: BFF -> Orchestrator -> Catalog -> Worker -> Results (Jaeger)"
 JAEGER="${JAEGER_URL:-http://localhost:16686}"
 if ! services=$(curl -fsS "$JAEGER/api/v3/services" 2>/dev/null) \

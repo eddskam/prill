@@ -45,6 +45,8 @@ fn export(cfg: &Config) {
         RunProgress,
         RunSummary,
         TaskResult,
+        RunComparison,
+        ComparedSample,
         Page<()>,
     );
 }

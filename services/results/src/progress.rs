@@ -59,6 +59,14 @@ pub fn display_name(m: &ModelRow) -> String {
     m.display_name.clone().unwrap_or_else(|| m.provider_model_id.to_string())
 }
 
+pub fn model_progress(m: &ModelRow) -> pb::ModelProgress {
+    pb::ModelProgress {
+        provider_model_id: m.provider_model_id.to_string(),
+        display_name: display_name(m),
+        counts: Some(counts(m.total.max(m.passed + m.failed + m.errored), m.passed, m.failed, m.errored)),
+    }
+}
+
 /// The snapshot itself; pure, so the arithmetic is unit-tested.
 pub fn build(run: &RunRow, models: &[ModelRow], t: &Throughput, now: DateTime<Utc>) -> pb::RunProgress {
     let (passed, failed, errored) =
@@ -93,19 +101,7 @@ pub fn build(run: &RunRow, models: &[ModelRow], t: &Throughput, now: DateTime<Ut
         run_id: run.id.to_string(),
         state: state as i32,
         counts: Some(counts(total, passed, failed, errored)),
-        models: models
-            .iter()
-            .map(|m| pb::ModelProgress {
-                provider_model_id: m.provider_model_id.to_string(),
-                display_name: display_name(m),
-                counts: Some(counts(
-                    m.total.max(m.passed + m.failed + m.errored),
-                    m.passed,
-                    m.failed,
-                    m.errored,
-                )),
-            })
-            .collect(),
+        models: models.iter().map(model_progress).collect(),
         throughput_per_sec: (throughput * 100.0).round() / 100.0,
         eta_ms,
         failure_reason: run.failure_reason.clone().unwrap_or_default(),
