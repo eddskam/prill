@@ -3,6 +3,8 @@ import { useState } from "react";
 import { RouterProvider } from "react-router";
 
 import { ApiError } from "./api/client";
+import { desktop, isDesktop } from "./lib/desktop";
+import { ConnectPage } from "./pages/ConnectPage";
 import { Toaster } from "./components/ui/sonner";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { router } from "./router";
@@ -22,10 +24,21 @@ export function makeQueryClient() {
 
 export function App() {
   const [queryClient] = useState(makeQueryClient);
+  // The desktop app first asks which server to use.
+  const [connected, setConnected] = useState(() => !isDesktop || desktop.server() !== null);
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delayDuration={300}>
-        <RouterProvider router={router} />
+        {connected ? (
+          <RouterProvider router={router} />
+        ) : (
+          <ConnectPage
+            onConnected={() => {
+              queryClient.clear();
+              setConnected(true);
+            }}
+          />
+        )}
         <Toaster richColors position="bottom-right" />
       </TooltipProvider>
     </QueryClientProvider>

@@ -55,6 +55,7 @@ impl Stack {
             cookie_secure: false,
             max_upload_bytes: MAX_UPLOAD,
             request_timeout_secs: 30,
+            cors_origins: vec!["tauri://localhost".into()],
             web_dir: web_dir.map(Into::into),
         };
         let state = bff::app::state(&cfg).unwrap();
@@ -166,6 +167,45 @@ async fn session_cookie_and_bearer_token_both_authenticate() {
         .await
         .unwrap();
     assert_eq!(error_code(res).await, (StatusCode::CONFLICT, "already_exists".into()));
+}
+
+#[tokio::test]
+async fn the_desktop_app_calls_the_api_cross_origin_with_a_token() {
+    let s = Stack::start().await;
+    let api = Client::new();
+
+    // The app checks which API a server speaks before connecting.
+    let v: Value = api.get(s.url("/api/v1/version")).send().await.unwrap().json().await.unwrap();
+    assert_eq!((v["name"].as_str(), v["api"].as_u64()), (Some("prill"), Some(1)));
+
+    let preflight = |origin: &'static str| {
+        api.request(reqwest::Method::OPTIONS, s.url("/api/v1/auth/me"))
+            .header("origin", origin)
+            .header("access-control-request-method", "GET")
+            .header("access-control-request-headers", "authorization")
+            .send()
+    };
+    // The desktop app's origin may send a bearer token, never cookies...
+    let res = preflight("tauri://localhost").await.unwrap();
+    assert!(res.status().is_success(), "{}", res.status());
+    let h = res.headers();
+    assert_eq!(h["access-control-allow-origin"], "tauri://localhost");
+    assert!(h["access-control-allow-headers"].to_str().unwrap().contains("authorization"));
+    assert!(h.get("access-control-allow-credentials").is_none());
+    // ...and any other origin gets nothing to work with.
+    let res = preflight("https://evil.example").await.unwrap();
+    assert!(res.headers().get("access-control-allow-origin").is_none());
+
+    let session = s.register(&Stack::browser(), "desk@example.com").await;
+    let res = api
+        .get(s.url("/api/v1/auth/me"))
+        .header("origin", "tauri://localhost")
+        .bearer_auth(session["access_token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["access-control-allow-origin"], "tauri://localhost");
 }
 
 #[tokio::test]

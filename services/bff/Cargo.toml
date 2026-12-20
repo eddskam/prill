@@ -31,7 +31,7 @@ tokio-stream = "0.1.19"
 tonic = "0.14.10"
 tonic-health = "0.14.10"
 tower = "0.5.3"
-tower-http = { version = "0.7.1", features = ["trace", "request-id", "timeout", "limit", "util", "fs", "set-header"] }
+tower-http = { version = "0.7.1", features = ["trace", "request-id", "timeout", "limit", "util", "fs", "set-header", "cors"] }
 tracing = "0.1.44"
 ts-rs = { version = "12.0.1", features = ["chrono-impl", "serde-json-impl", "no-serde-warnings"] }
 uuid = { version = "1.29.3", features = ["v7", "serde"] }

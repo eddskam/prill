@@ -100,8 +100,9 @@ together give exactly-once counts. See [ADR 5](docs/adr/0005-runs-outbox-and-kaf
 fair scheduling and the judge,
 [ADR 10](docs/adr/0010-ci-and-coverage.md) CI, coverage and dependency checks,
 [ADR 11](docs/adr/0011-observability.md) traces, metrics and dashboards,
-[ADR 12](docs/adr/0012-run-comparison.md) comparing runs, and
-[ADR 13](docs/adr/0013-images-and-deployment.md) images and deployment.
+[ADR 12](docs/adr/0012-run-comparison.md) comparing runs,
+[ADR 13](docs/adr/0013-images-and-deployment.md) images and deployment, and
+[ADR 14](docs/adr/0014-desktop-app.md) the desktop app.
 
 ### Guarantees
 
@@ -248,6 +249,37 @@ To try it on your own machine, use `localhost` as the domain and
 first: Jaeger and Prometheus use the same ports). `make images` builds the
 images on your machine, tagged `dev`: set `PRILL_VERSION=dev` to run them.
 
+## Desktop app
+
+[`desktop/`](desktop) wraps the web app in a native window with Tauri 2:
+a universal `.dmg` for macOS 11+ and an `.msi` for Windows, attached to
+each [release](https://github.com/eddskam/prill/releases)
+([ADR 14](docs/adr/0014-desktop-app.md)). On first launch it asks for a
+server: a hosted Prill, or `http://localhost:8000` for `make dev` on the
+same machine. It signs in with a bearer token kept in the macOS Keychain
+or Windows Credential Manager.
+
+The installers aren't signed with a paid certificate, so the first launch
+needs one extra step. On macOS, open the app, then **System Settings →
+Privacy & Security → Open Anyway**. On Windows, SmartScreen's **More info
+→ Run anyway**.
+
+To build it yourself (Rust, Node 24, and on Windows the WebView2 runtime,
+which Windows 11 includes):
+
+```bash
+cd desktop && npm ci && npm run dev     # with `make dev` running: connect to http://localhost:5173
+cd desktop && npm run build             # the installer for this machine, in src-tauri/target/release/bundle
+```
+
+## Releases
+
+Pushing a tag `v1.2.3` runs the [release workflow](.github/workflows/release.yml):
+multi-arch images tagged `1.2.3`, `1.2` and `latest`; the desktop
+installers; a GitHub Release with them, a self-hosting bundle and
+`SHA256SUMS`; then a deploy to production, if one is configured. A tag
+like `v1.2.3-rc.1` makes a pre-release, which isn't deployed.
+
 ## Web app
 
 `web/` is React 19 + TypeScript (strict) built with Vite, styled with
@@ -307,6 +339,7 @@ Lists use cursor pagination: `?limit=25&cursor=<next_cursor>`.
 | GET | `/runs/{id}/results` | Per-sample prompt, expected, output, score; `?model_id=`, `?outcome=passed\|failed\|errored`, paged |
 | GET | `/runs/{base}/compare/{candidate}` | Two runs of one dataset version: per model pair, how many samples regressed, improved, errored or stayed the same. `?pairs=base_model:candidate_model,...` (default: the models both used); `409` for different dataset versions |
 | GET | `/runs/{base}/compare/{candidate}/samples` | Both sides of each sample, biggest score change first; `?base_model_id=&candidate_model_id=` (required), `?change=regressed\|improved\|errored\|unchanged`, paged |
+| GET | `/version` | `{"name": "prill", "version", "api": 1}`; the desktop app checks `api` before connecting |
 | GET | `/healthz`, `/readyz` | Liveness; readiness checks the Catalog, Orchestrator and Results services |
 
 Watch a run from a terminal (the browser's `EventSource` uses the session
@@ -436,5 +469,5 @@ requests whose four CI jobs pass. See [ADR 10](docs/adr/0010-ci-and-coverage.md)
 | 10 | Distributed rate limiting, real provider adapters, LLM-as-judge | ✅ |
 | 11 | CI pipeline, coverage | ✅ |
 | 12 | OpenTelemetry tracing, Grafana, run comparison | ✅ |
-| 13 | Deployment, multi-arch images, Tauri desktop builds | 🚧 images and deployment done |
+| 13 | Deployment, multi-arch images, Tauri desktop builds | ✅ |
 | 14 | Docs, benchmarks, demo | |

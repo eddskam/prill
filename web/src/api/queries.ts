@@ -42,6 +42,7 @@ import type {
   UpdateProviderModel,
   User,
 } from "./types";
+import { desktop, isDesktop } from "@/lib/desktop";
 
 export const keys = {
   me: ["me"] as const,
@@ -101,7 +102,12 @@ export function useMe() {
 function useSessionMutation(path: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: Credentials) => http.post<Session>(path, body),
+    mutationFn: async (body: Credentials) => {
+      const session = await http.post<Session>(path, body);
+      // The desktop app has no cookie: it keeps the token in the keychain.
+      if (isDesktop) await desktop.saveToken(session.access_token);
+      return session;
+    },
     onSuccess: (session) => {
       // Another user may have used this tab: drop everything cached.
       qc.clear();
@@ -116,7 +122,10 @@ export const useRegister = () => useSessionMutation("/auth/register");
 export function useLogout() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => http.post<void>("/auth/logout"),
+    mutationFn: async () => {
+      if (isDesktop) await desktop.clearToken();
+      await http.post<void>("/auth/logout");
+    },
     onSettled: () => {
       qc.clear();
       qc.setQueryData(keys.me, null);

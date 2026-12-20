@@ -30,4 +30,6 @@ pub struct AppState {
 pub struct Settings {
     pub cookie_secure: bool,
     pub max_upload_bytes: usize,
+    /// Origins allowed to call the API cross-origin (the desktop app).
+    pub cors_origins: Vec<axum::http::HeaderValue>,
 }

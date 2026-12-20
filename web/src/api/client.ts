@@ -1,7 +1,22 @@
-// A thin fetch wrapper for the BFF. Everything goes to the same origin
-// (`/api/v1`), so the httpOnly session cookie is sent automatically.
+// A thin fetch wrapper for the BFF. In a browser everything goes to the
+// same origin (`/api/v1`), so the httpOnly session cookie is sent
+// automatically. The desktop app calls the server the user picked, with a
+// bearer token instead (see lib/desktop.ts).
+
+import { desktop, isDesktop } from "@/lib/desktop";
 
 export const API_BASE = "/api/v1";
+
+/** The full URL of an API path, on whichever server this app talks to. */
+export function apiUrl(path: string) {
+  return isDesktop ? `${desktop.server() ?? ""}${API_BASE}${path}` : `${API_BASE}${path}`;
+}
+
+/** Headers that authenticate a request: none in a browser (the cookie does). */
+export function authHeaders(): Record<string, string> {
+  const token = isDesktop ? desktop.token() : null;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
 
 /** The BFF's error body: `{"error": {"code": "...", "message": "..."}}`. */
 export class ApiError extends Error {
@@ -31,7 +46,11 @@ export function onUnauthenticated(listener: () => void) {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method, credentials: "same-origin", headers: { Accept: "application/json" } };
+  const init: RequestInit = {
+    method,
+    credentials: isDesktop ? "omit" : "same-origin",
+    headers: { Accept: "application/json", ...authHeaders() },
+  };
   if (body instanceof FormData) {
     init.body = body;
   } else if (body !== undefined) {
@@ -40,7 +59,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, init);
+    res = await fetch(apiUrl(path), init);
   } catch {
     throw new ApiError(0, "network", "Can't reach the server. Check your connection and try again.");
   }
@@ -58,6 +77,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   );
   // A 401 from login itself is just wrong credentials, not an expired session.
   if (error.isUnauthenticated && !path.startsWith("/auth/")) {
+    if (isDesktop) void desktop.clearToken();
     unauthenticatedListeners.forEach((l) => l());
   }
   throw error;

@@ -16,8 +16,9 @@ on:
   pull_request:
   push:
     branches: [master]
-    tags: ["v*"]
   workflow_dispatch:
+  # Release tags build their images through the release workflow.
+  workflow_call:
 
 permissions:
   contents: read

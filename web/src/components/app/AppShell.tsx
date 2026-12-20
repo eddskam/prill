@@ -1,4 +1,4 @@
-import { FlaskConical, LogOut, Monitor, Moon, Sun } from "lucide-react";
+import { ArrowLeftRight, FlaskConical, LogOut, Monitor, Moon, Sun } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router";
 
@@ -14,6 +14,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { desktop, isDesktop } from "@/lib/desktop";
 import { applyTheme, savedTheme, type Theme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
@@ -85,6 +86,23 @@ export function AppShell() {
                   </DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
                 <DropdownMenuSeparator />
+                {isDesktop && (
+                  <DropdownMenuLabel className="text-muted-foreground truncate text-xs font-normal">
+                    {desktop.server()}
+                  </DropdownMenuLabel>
+                )}
+                {isDesktop && (
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void desktop.disconnect().then(() => {
+                        // Back to the server picker, with nothing cached.
+                        window.location.assign("/");
+                      })
+                    }
+                  >
+                    <ArrowLeftRight /> Switch server
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem
                   onSelect={() => logout.mutate(undefined, { onSettled: () => navigate("/login") })}
                 >

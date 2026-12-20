@@ -9,6 +9,12 @@ use tonic_health::pb::health_client::HealthClient;
 
 use crate::state::AppState;
 
+/// What this server is. The desktop app checks `api` before connecting, so
+/// it never talks to a server whose API it doesn't speak.
+pub async fn version() -> Json<Value> {
+    Json(json!({ "name": "prill", "version": env!("CARGO_PKG_VERSION"), "api": 1 }))
+}
+
 /// Liveness: the process is up.
 pub async fn live() -> Json<Value> {
     Json(json!({ "status": "ok" }))

@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, MatchedPath, Request};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -16,6 +16,7 @@ use prill_proto::catalog::v1::catalog_service_client::CatalogServiceClient;
 use prill_proto::orchestrator::v1::orchestrator_service_client::OrchestratorServiceClient;
 use prill_proto::results::v1::results_service_client::ResultsServiceClient;
 use tonic::transport::{Channel, Endpoint};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::timeout::TimeoutLayer;
@@ -45,6 +46,15 @@ pub fn state(cfg: &Config) -> anyhow::Result<AppState> {
     let orchestrator = channel(&cfg.orchestrator_url)?;
     let results = channel(&cfg.results_url)?;
     let redis = redis::Client::open(cfg.redis_url.as_str())?;
+    let cors_origins = cfg
+        .cors_origins
+        .iter()
+        .map(|o| o.trim())
+        .filter(|o| !o.is_empty())
+        .map(|o| {
+            HeaderValue::from_str(o).map_err(|_| anyhow::anyhow!("invalid BFF_CORS_ORIGINS entry {o:?}"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(AppState {
         catalog: CatalogServiceClient::new(traced(catalog.clone())),
         catalog_channel: catalog,
@@ -57,6 +67,7 @@ pub fn state(cfg: &Config) -> anyhow::Result<AppState> {
         settings: Arc::new(Settings {
             cookie_secure: cfg.cookie_secure,
             max_upload_bytes: cfg.max_upload_bytes,
+            cors_origins,
         }),
     })
 }
@@ -140,12 +151,33 @@ async fn observe(matched: MatchedPath, req: Request, next: Next) -> Response {
     res
 }
 
+/// Lets the desktop app call the API from its own origin. Only bearer
+/// tokens work cross-origin: credentials (cookies) are not allowed, so a
+/// listed origin gains nothing a token wouldn't already give it.
+fn cors(origins: &[HeaderValue]) -> Option<CorsLayer> {
+    (!origins.is_empty()).then(|| {
+        CorsLayer::new()
+            .allow_origin(AllowOrigin::list(origins.iter().cloned()))
+            .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+            .allow_headers([
+                AUTHORIZATION,
+                CONTENT_TYPE,
+                ACCEPT,
+                HeaderName::from_static(telemetry::TRACEPARENT),
+            ])
+            .expose_headers([REQUEST_ID])
+            .max_age(Duration::from_secs(600))
+    })
+}
+
 /// The whole app. `web_dir`, when set, is the built web app to serve at `/`.
 pub fn router(state: AppState, request_timeout: Duration, web_dir: Option<&Path>) -> Router {
     // Multipart framing adds a little on top of the file itself.
     let upload_limit = DefaultBodyLimit::max(state.settings.max_upload_bytes + 64 * 1024);
+    let cors = cors(&state.settings.cors_origins);
 
     let api = Router::new()
+        .route("/version", get(health::version))
         .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))
@@ -186,6 +218,11 @@ pub fn router(state: AppState, request_timeout: Duration, web_dir: Option<&Path>
             .nest_service("/assets", ServeDir::new(dir.join("assets")))
             .fallback_service(web_app(dir))
             .layer(middleware::from_fn(cache_headers)),
+        None => app,
+    };
+    // Preflights are answered before routing, so they never reach a handler.
+    let app = match cors {
+        Some(cors) => app.layer(cors),
         None => app,
     };
     app

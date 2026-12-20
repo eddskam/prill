@@ -1,0 +1,31 @@
+[package]
+name = "prill-desktop"
+version = "0.1.0"
+description = "Prill's desktop app"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Built on its own (see the root Cargo.toml's `exclude`): Tauri needs a
+# native web view, which the server crates and their CI don't.
+[workspace]
+
+[lib]
+name = "prill_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.1", features = [] }
+keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

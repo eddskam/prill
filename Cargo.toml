@@ -13,6 +13,8 @@ members = [
     "services/mock-llm",
     "services/bff",
 ]
+# The desktop app builds on its own: it needs a native web view.
+exclude = ["desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
