@@ -9,7 +9,9 @@ which gets an HTTPS certificate by itself. A 4 vCPU / 8 GB server is
 plenty; idle, the whole stack uses under 1 GB.
 
 On a server with Docker and ports 80 and 443 open, from a clone of this
-repository:
+repository, or from the `prill-deploy-<version>.tar.gz` bundle attached to
+each [release](https://github.com/eddskam/prill/releases) (which runs that
+release's images):
 
 ```bash
 scripts/prod-init.sh prill.example.com    # once: deploy/prod/.env with fresh secrets
