@@ -108,6 +108,16 @@ jobs:
               "\nFloor: \($floor)% of lines."' coverage.json >> "$GITHUB_STEP_SUMMARY"
           cargo llvm-cov report --ignore-filename-regex "$COV_IGNORE" --lcov --output-path lcov.info \
             --fail-under-lines "$COV_FLOOR_LINES"
+          # The README's coverage badge (shields.io endpoint format), published by the badge job.
+          jq '.data[0].totals.lines.percent as $p
+              | {schemaVersion: 1, label: "coverage", message: "\($p * 10 | round / 10)%",
+                 color: (if $p >= 90 then "brightgreen" elif $p >= 80 then "green"
+                         elif $p >= 70 then "yellowgreen" else "orange" end)}' coverage.json > coverage-badge.json
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-badge
+          path: coverage-badge.json
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -116,6 +126,32 @@ jobs:
             lcov.info
             target/nextest/ci/junit.xml
           if-no-files-found: ignore
+
+  # Master's coverage, for the README badge: one JSON file on an orphan
+  # `badges` branch, replaced on every push (shields.io reads it from there).
+  badge:
+    name: coverage badge
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-badge
+      - name: Publish to the badges branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir site && mv coverage-badge.json site/coverage.json && cd site
+          git init -q -b badges
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add coverage.json
+          git commit -q -m "Coverage of ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" badges
 
   web:
     name: web (lint, tests with coverage, build)

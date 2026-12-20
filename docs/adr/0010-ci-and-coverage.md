@@ -118,3 +118,12 @@ on a branch before merging such a change. The PR template asks for it.
   conversations block the merge; force-pushes and deleting `master` are
   refused. The rules apply to admins too. No approving review is required,
   because a single maintainer can't approve their own PR on GitHub.
+
+## Update (Day 14): a coverage badge
+
+On every push to `master`, the `test` job writes master's line coverage
+as a shields.io endpoint file, and a small `badge` job force-pushes it as
+the only commit on an orphan `badges` branch. The README's badge reads it
+from there. No third-party coverage service sees the code, and the branch
+stays one commit deep. Pull requests don't publish anything.
+
