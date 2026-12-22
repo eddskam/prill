@@ -27,3 +27,14 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Keep target/ small: it once passed 100 GB. Line numbers are enough for
+# backtraces, and dependencies need none. "packed" matters on macOS, where
+# every rebuild otherwise leaves its object files behind for good. To step
+# through code in a debugger: CARGO_PROFILE_DEV_DEBUG=full cargo build
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "packed"
+
+[profile.dev.package."*"]
+debug = false
