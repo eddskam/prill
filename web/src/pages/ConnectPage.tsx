@@ -51,7 +51,7 @@ export function ConnectPage({ onConnected }: { onConnected: () => void }) {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={submit} className="grid gap-4">
+          <form onSubmit={submit} className="grid grid-cols-1 gap-4">
             <div className="grid gap-2">
               <Label htmlFor="server">Server address</Label>
               <Input

@@ -90,7 +90,7 @@ export function RunPage() {
           </>
         }
       />
-      <div className="grid gap-6">
+      <div className="grid grid-cols-1 gap-6">
         {(r.failure_reason ?? progress?.failure_reason) && (
           <Alert variant="destructive">
             <AlertCircle />

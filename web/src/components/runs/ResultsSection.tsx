@@ -45,7 +45,7 @@ export function ResultsSection({
     );
 
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">Results</h2>
         <div className="flex flex-wrap items-center gap-2">
@@ -53,7 +53,7 @@ export function ResultsSection({
             value={outcome ?? "all"}
             onValueChange={(v) => setFilter("outcome", v === "all" ? undefined : v)}
           >
-            <TabsList>
+            <TabsList className="max-w-full justify-start overflow-x-auto">
               <TabsTrigger value="all">All</TabsTrigger>
               <TabsTrigger value="passed">Passed</TabsTrigger>
               <TabsTrigger value="failed">Failed</TabsTrigger>
@@ -173,7 +173,7 @@ function Block({
   mono?: boolean;
 }) {
   return (
-    <div className="grid gap-1">
+    <div className="grid grid-cols-1 gap-1">
       <div className="text-muted-foreground text-xs font-medium">{label}</div>
       <div
         className={cn("bg-background rounded-md border p-2 text-xs whitespace-pre-wrap", mono && "font-mono")}
@@ -186,9 +186,9 @@ function Block({
 
 export function ResultDetail({ result: r }: { result: TaskResult }) {
   return (
-    <div className="grid gap-3 md:grid-cols-2">
+    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
       <Block label="Prompt (as sent)">{r.prompt || "(not recorded)"}</Block>
-      <div className="grid content-start gap-3">
+      <div className="grid grid-cols-1 content-start gap-3">
         <Block label="Output">{r.output ?? "—"}</Block>
         <Block label="Expected">{r.expected ?? "—"}</Block>
         {r.score_detail && <Block label="Why">{r.score_detail}</Block>}

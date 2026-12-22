@@ -48,7 +48,7 @@ export function EvalPage() {
           </>
         }
       />
-      <div className="grid gap-4 md:grid-cols-[2fr_1fr]">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-[2fr_1fr]">
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Prompt template</CardTitle>
@@ -63,7 +63,7 @@ export function EvalPage() {
           <CardHeader>
             <CardTitle className="text-base">Setup</CardTitle>
           </CardHeader>
-          <CardContent className="grid gap-3 text-sm">
+          <CardContent className="grid grid-cols-1 gap-3 text-sm">
             <div>
               <div className="text-muted-foreground text-xs">Dataset</div>
               {snap.data ? (

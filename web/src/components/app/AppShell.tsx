@@ -36,7 +36,7 @@ export function AppShell() {
   return (
     <div className="min-h-screen">
       <header className="bg-background/90 sticky top-0 z-40 border-b backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-6xl items-center gap-6 px-4">
+        <div className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4 sm:gap-6">
           <NavLink to="/runs" className="flex items-center gap-2 font-semibold">
             <FlaskConical className="text-primary size-5" />
             Prill
@@ -48,7 +48,7 @@ export function AppShell() {
                 to={l.to}
                 className={({ isActive }) =>
                   cn(
-                    "text-muted-foreground hover:text-foreground rounded-md px-3 py-1.5 transition-colors",
+                    "text-muted-foreground hover:text-foreground rounded-md px-2 py-1.5 transition-colors sm:px-3",
                     isActive && "bg-accent text-foreground font-medium",
                   )
                 }

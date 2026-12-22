@@ -77,7 +77,7 @@ export function ComparePage() {
       <PageHeader
         title="Comparing two runs"
         description={
-          <span className="grid gap-1">
+          <span className="grid grid-cols-1 gap-1">
             <RunLine label="Baseline" run={c.base} testId="baseline-run" />
             <RunLine label="Candidate" run={c.candidate} testId="candidate-run" />
           </span>
@@ -88,7 +88,7 @@ export function ComparePage() {
           </Button>
         }
       />
-      <div className="grid gap-6">
+      <div className="grid grid-cols-1 gap-6">
         {going && (
           <Alert>
             <Loader2 className="animate-spin" />
@@ -109,7 +109,7 @@ export function ComparePage() {
             </AlertDescription>
           </Alert>
         ) : (
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {c.pairs.map((p) => (
               <PairCard
                 key={pairKey(p)}
@@ -218,7 +218,7 @@ function PairCard({
           </Button>
         )}
       </CardHeader>
-      <CardContent className="grid gap-3">
+      <CardContent className="grid grid-cols-1 gap-3">
         <div className="flex items-baseline gap-2">
           <span className="text-muted-foreground tabular-nums">{formatPercent(p.base_pass_rate)}</span>
           <ArrowRight className="text-muted-foreground size-3.5 self-center" aria-hidden />
@@ -387,11 +387,11 @@ function Samples({
   const tab = change ?? "all";
 
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">Samples</h2>
-        <Tabs value={tab} onValueChange={onChange}>
-          <TabsList>
+        <Tabs className="max-w-full" value={tab} onValueChange={onChange}>
+          <TabsList className="max-w-full justify-start overflow-x-auto">
             {([...CHANGES, "all"] as const).map((t) => (
               <TabsTrigger key={t} value={t}>
                 {TAB_LABELS[t]}{" "}
@@ -493,7 +493,7 @@ function Side({ result: r }: { result: TaskResult }) {
 
 function Block({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="grid gap-1">
+    <div className="grid grid-cols-1 gap-1">
       <div className="text-muted-foreground text-xs font-medium">{label}</div>
       <div className="bg-background rounded-md border p-2 font-mono text-xs whitespace-pre-wrap">
         {children}
@@ -519,8 +519,8 @@ function Answer({ title, result: r }: { title: string; result: TaskResult }) {
 function SideBySide({ sample: s, pair }: { sample: ComparedSample; pair: PairComparison }) {
   const samePrompt = s.base.prompt === s.candidate.prompt;
   return (
-    <div className="grid gap-3">
-      <div className="grid gap-3 md:grid-cols-2">
+    <div className="grid grid-cols-1 gap-3">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {samePrompt ? (
           <div className="md:col-span-2">
             <Block label="Prompt (both runs)">{s.base.prompt || "(not recorded)"}</Block>
@@ -535,7 +535,7 @@ function SideBySide({ sample: s, pair }: { sample: ComparedSample; pair: PairCom
           <Block label="Expected">{s.base.expected ?? "—"}</Block>
         </div>
       </div>
-      <div className="grid gap-3 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <Answer title={`Baseline · ${pair.base_display_name}`} result={s.base} />
         <Answer title={`Candidate · ${pair.candidate_display_name}`} result={s.candidate} />
       </div>

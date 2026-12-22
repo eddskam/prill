@@ -76,8 +76,8 @@ export function NewRunPage() {
         title="New run"
         description="Every sample is sent to every model you pick; you can watch it live."
       />
-      <form onSubmit={submit} className="grid max-w-3xl gap-6">
-        <div className="grid grid-cols-[1fr_auto] gap-3">
+      <form onSubmit={submit} className="grid max-w-3xl grid-cols-1 gap-6">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
           <div className="grid gap-2">
             <Label>Eval</Label>
             <Select value={evalId} onValueChange={(id) => (setEvalId(id), setVersion("latest"))}>
@@ -96,7 +96,7 @@ export function NewRunPage() {
           <div className="grid gap-2">
             <Label>Version</Label>
             <Select value={version} onValueChange={setVersion} disabled={!detail.data}>
-              <SelectTrigger aria-label="Eval version" className="w-32">
+              <SelectTrigger aria-label="Eval version" className="w-24 sm:w-32">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -151,7 +151,7 @@ export function NewRunPage() {
                     <div className="text-muted-foreground font-mono text-xs">{m.model_name}</div>
                   </div>
                   <Badge variant="secondary">{m.provider}</Badge>
-                  <div className="text-muted-foreground w-44 text-right text-xs tabular-nums">
+                  <div className="text-muted-foreground text-right text-xs sm:w-44 tabular-nums">
                     in {formatPrice(m.price_in_micros_per_mtok)}
                     <br />
                     out {formatPrice(m.price_out_micros_per_mtok)}
