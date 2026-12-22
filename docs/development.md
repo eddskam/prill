@@ -24,6 +24,11 @@ OTLP 14317, Prometheus 19090, Grafana 13000; gRPC services on 51051–51053,
 metrics on 9101–9105), so it runs alongside other projects using the defaults. If
 something else holds one of them anyway, `make dev` says what and stops.
 
+Build output in `target/` starts at about 5 GB with the tests, and grows
+as toolchains, dependencies and settings change, since Cargo never deletes
+what it no longer uses. `make clean` clears it; the next build then takes a few
+minutes.
+
 ## Real models
 
 Workers call real providers only with keys in their environment (`.env`):

@@ -10,7 +10,7 @@ RESULTS_DB ?= postgres://results:results_dev@localhost:15432/results
 export
 
 .DEFAULT_GOAL := help
-.PHONY: help setup up down nuke ps logs migrate sqlx-prepare sqlx-check build test coverage deny lint fmt fmt-check dev run-catalog run-orchestrator run-worker run-results run-mock-llm run-bff smoke chaos bench bench-micro demo-gif web-install web-dev web-test web-lint web-build web-types e2e images
+.PHONY: help setup up down nuke ps logs migrate sqlx-prepare sqlx-check build clean test coverage deny lint fmt fmt-check dev run-catalog run-orchestrator run-worker run-results run-mock-llm run-bff smoke chaos bench bench-micro demo-gif web-install web-dev web-test web-lint web-build web-types e2e images
 
 help: ## List commands
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' Makefile | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -57,6 +57,9 @@ sqlx-check: migrate ## Fail if the offline query caches don't match the migratio
 
 build: ## Build every crate
 	cargo build --workspace
+
+clean: ## Delete all build output (the next build starts from scratch); keeps `make bench` results
+	rm -rf target/debug target/release target/llvm-cov-target target/sqlx-* target/tmp desktop/src-tauri/target web/dist
 
 test: web/node_modules ## Run all tests: Rust (needs Docker) and the web app's
 	cargo nextest run --workspace
