@@ -5,6 +5,7 @@
 pub mod config;
 pub mod consumer;
 pub mod error;
+pub mod guests;
 pub mod model;
 pub mod progress;
 pub mod repo;

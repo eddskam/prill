@@ -16,6 +16,14 @@ pub enum CatalogError {
     PermissionDenied(&'static str),
     #[error("upload exceeds the {limit}-byte limit")]
     PayloadTooLarge { limit: usize },
+    #[error(
+        "this upload would take you over your {} MB of storage ({} MB used)",
+        megabytes(*.limit),
+        megabytes(*.used)
+    )]
+    StorageFull { limit: u64, used: u64 },
+    #[error("{0}")]
+    FailedPrecondition(&'static str),
     #[error(transparent)]
     Database(#[from] sqlx::Error),
     #[error(transparent)]
@@ -29,6 +37,16 @@ pub type Result<T> = std::result::Result<T, CatalogError>;
 impl CatalogError {
     pub fn invalid(msg: impl Into<String>) -> Self {
         Self::InvalidArgument(msg.into())
+    }
+}
+
+/// Bytes as megabytes, to one decimal: `10`, `2.5`.
+fn megabytes(bytes: u64) -> String {
+    let tenths = (bytes * 10).div_ceil(1024 * 1024);
+    if tenths.is_multiple_of(10) {
+        (tenths / 10).to_string()
+    } else {
+        format!("{}.{}", tenths / 10, tenths % 10)
     }
 }
 
@@ -52,7 +70,10 @@ impl From<CatalogError> for Status {
             CatalogError::AlreadyExists(_) => Code::AlreadyExists,
             CatalogError::InvalidCredentials => Code::Unauthenticated,
             CatalogError::PermissionDenied(_) => Code::PermissionDenied,
-            CatalogError::PayloadTooLarge { .. } => Code::ResourceExhausted,
+            CatalogError::PayloadTooLarge { .. } | CatalogError::StorageFull { .. } => {
+                Code::ResourceExhausted
+            }
+            CatalogError::FailedPrecondition(_) => Code::FailedPrecondition,
             CatalogError::Database(_) | CatalogError::Storage(_) | CatalogError::Internal(_) => {
                 Code::Internal
             }
@@ -88,10 +109,19 @@ mod tests {
             (CatalogError::InvalidCredentials, Code::Unauthenticated),
             (CatalogError::PermissionDenied("admin only"), Code::PermissionDenied),
             (CatalogError::PayloadTooLarge { limit: 1 }, Code::ResourceExhausted),
+            (CatalogError::StorageFull { limit: 1, used: 0 }, Code::ResourceExhausted),
+            (CatalogError::FailedPrecondition("full"), Code::FailedPrecondition),
         ];
         for (err, code) in cases {
             assert_eq!(Status::from(err).code(), code);
         }
+    }
+
+    #[test]
+    fn storage_is_reported_in_megabytes() {
+        let mb = 1024 * 1024;
+        let e = CatalogError::StorageFull { limit: 10 * mb, used: 5 * mb / 2 };
+        assert_eq!(e.to_string(), "this upload would take you over your 10 MB of storage (2.5 MB used)");
     }
 
     #[test]

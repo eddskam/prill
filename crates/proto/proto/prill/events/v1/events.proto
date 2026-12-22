@@ -154,6 +154,8 @@ message RunStarted {
   int64 created_at_ms = 8;
   // The LLM judge, for llm_judge runs: its price is fixed here too.
   optional RunModelInfo judge = 9;
+  // When a guest's run expires; 0 for runs that are kept.
+  int64 expires_at_ms = 10;
 }
 
 message RunModelInfo {

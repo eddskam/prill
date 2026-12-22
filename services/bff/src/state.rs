@@ -8,6 +8,7 @@ use tonic::transport::Channel;
 
 use crate::auth::JwtKeys;
 use crate::hub::ProgressHub;
+use crate::ratelimit::RateLimiter;
 
 /// Shared by every handler. Cloning is cheap: each gRPC client multiplexes
 /// all requests over one HTTP/2 connection. The clients send the caller's
@@ -23,6 +24,7 @@ pub struct AppState {
     /// Live progress fan-out (one Redis connection per BFF).
     pub progress: ProgressHub,
     pub jwt: JwtKeys,
+    pub rate_limiter: RateLimiter,
     pub settings: Arc<Settings>,
 }
 
@@ -32,4 +34,7 @@ pub struct Settings {
     pub max_upload_bytes: usize,
     /// Origins allowed to call the API cross-origin (the desktop app).
     pub cors_origins: Vec<axum::http::HeaderValue>,
+    pub signup: bool,
+    pub guest_access: bool,
+    pub trust_forwarded_for: bool,
 }

@@ -153,7 +153,7 @@ export function SummarySection({ summary }: { summary: RunSummary }) {
   const models = summary.models;
   if (!models.length) return null;
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-4">
       <Card>
         <CardHeader>
           <CardTitle className="text-base">By model</CardTitle>
@@ -234,7 +234,7 @@ export function SummarySection({ summary }: { summary: RunSummary }) {
           </Table>
         </CardContent>
       </Card>
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Pass rate</CardTitle>

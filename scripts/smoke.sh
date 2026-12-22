@@ -68,12 +68,7 @@ call -X POST "$BASE/evals/$EVAL_ID/versions" -H 'content-type: application/json'
 step "eval snapshot (what the Orchestrator will pin a run to)"
 call "$BASE/evals/$EVAL_ID/snapshot" | jq -c '{eval: .eval.name, version: .eval_version.version, dataset: .dataset_name, samples: .dataset_version.sample_count}'
 
-step "admin adds a second mock model, with a price (so the run compares two models and costs something)"
-curl -sS -o /dev/null -X POST "$BASE/provider-models" -H "authorization: Bearer $ADMIN_TOKEN" \
-  -H 'content-type: application/json' -d '{
-  "provider": "mock", "model_name": "mock-sloppy", "display_name": "Mock Sloppy",
-  "rpm_limit": 600000, "tpm_limit": 100000000, "price_in_micros_per_mtok": 0, "price_out_micros_per_mtok": 0
-}'   # 409 on later runs: it already exists, which is fine
+step "admin puts a price on the second mock model (so the run compares two models and costs something)"
 SLOPPY_ID=$(call "$BASE/provider-models" | jq -r '.[] | select(.model_name == "mock-sloppy") | .id')
 call -X PATCH "$BASE/provider-models/$SLOPPY_ID" -H "authorization: Bearer $ADMIN_TOKEN" \
   -H 'content-type: application/json' \

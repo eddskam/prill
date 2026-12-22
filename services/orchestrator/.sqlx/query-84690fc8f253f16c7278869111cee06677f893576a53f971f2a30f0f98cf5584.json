@@ -332,6 +332,17 @@
             "name": "trace_parent"
           }
         }
+      },
+      {
+        "ordinal": 30,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "expires_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -365,6 +376,7 @@
       true,
       true,
       false,
+      true,
       true,
       true,
       true

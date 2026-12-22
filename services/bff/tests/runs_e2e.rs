@@ -82,6 +82,7 @@ async fn a_run_is_watched_live_and_its_results_read_back() {
     let (l, mock_addr) = listener().await;
     let behaviour = Behaviour {
         accuracy: 1.0,
+        model_accuracy: Default::default(),
         min_latency: Duration::from_millis(20),
         max_latency: Duration::from_millis(60),
         error_rate: 0.0,
@@ -123,6 +124,12 @@ async fn a_run_is_watched_live_and_its_results_read_back() {
         request_timeout_secs: 30,
         cors_origins: vec!["tauri://localhost".into()],
         web_dir: None,
+        signup: true,
+        guest_access: true,
+        trust_forwarded_for: false,
+        sign_ins_per_minute: 0,
+        guests_per_hour: 0,
+        writes_per_minute: 0,
     };
     let app = bff::app::router(bff::app::state(&cfg).unwrap(), Duration::from_secs(30), None);
     let (l, bff_addr) = listener().await;
@@ -514,6 +521,28 @@ async fn a_run_is_watched_live_and_its_results_read_back() {
     assert!(
         res.json::<Value>().await.unwrap()["error"]["message"].as_str().unwrap().contains("dataset version")
     );
+
+    // A guest lands on a run of their own that is already making progress.
+    let visitor = session();
+    let res = visitor.post(api("/auth/guest")).json(&json!({})).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let guest: Value = res.json().await.unwrap();
+    let guest_run = guest["run_id"].as_str().expect("a sample run").to_owned();
+    let runs: Value = visitor.get(api("/runs")).send().await.unwrap().json().await.unwrap();
+    let runs = runs["items"].as_array().unwrap();
+    let versions: Vec<_> = runs.iter().map(|r| r["eval_version"].as_u64().unwrap()).collect();
+    assert_eq!((runs[0]["id"].as_str(), versions), (Some(guest_run.as_str()), vec![2, 1]));
+    assert!(runs.iter().all(|r| r["total_tasks"] == 1000));
+    eventually(Duration::from_secs(30), "the sample run to make progress", || {
+        let req = visitor.get(api(&format!("/runs/{guest_run}/summary")));
+        async move {
+            let s: Value = req.send().await.unwrap().json().await.unwrap();
+            (s["progress"]["counts"]["passed"].as_u64()? > 0).then_some(())
+        }
+    })
+    .await;
+    let res = http.get(api(&format!("/runs/{guest_run}"))).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND, "nobody else's");
 
     shutdown.cancel();
     orch.await.unwrap().unwrap();

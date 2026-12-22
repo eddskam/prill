@@ -1,5 +1,6 @@
 //! Domain enums and their database (text) and wire (proto) forms.
 
+use chrono::{DateTime, Utc};
 use prill_evalkit::scorer;
 use prill_proto::catalog::v1 as cat;
 use prill_proto::orchestrator::v1 as pb;
@@ -31,6 +32,8 @@ impl Role {
 pub struct Caller {
     pub user_id: Uuid,
     pub role: Role,
+    /// Set for guests: when their account, and so their runs, end.
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 impl Caller {
@@ -41,7 +44,14 @@ impl Caller {
             Ok(cat::Role::Admin) => Role::Admin,
             _ => return Err(OrchError::invalid("caller.role must be MEMBER or ADMIN")),
         };
-        Ok(Self { user_id: prill_common::id::parse_id("caller.user_id", &c.user_id)?, role })
+        let expires_at = match c.expires_at_ms {
+            0 => None,
+            ms => Some(
+                DateTime::from_timestamp_millis(ms)
+                    .ok_or_else(|| OrchError::invalid("caller.expires_at_ms is out of range"))?,
+            ),
+        };
+        Ok(Self { user_id: prill_common::id::parse_id("caller.user_id", &c.user_id)?, role, expires_at })
     }
 
     pub fn to_proto(self) -> cat::Caller {
@@ -49,7 +59,15 @@ impl Caller {
             Role::Member => cat::Role::Member,
             Role::Admin => cat::Role::Admin,
         };
-        cat::Caller { user_id: self.user_id.to_string(), role: role as i32 }
+        cat::Caller {
+            user_id: self.user_id.to_string(),
+            role: role as i32,
+            expires_at_ms: self.expires_at.map_or(0, |t| t.timestamp_millis()),
+        }
+    }
+
+    pub fn is_guest(self) -> bool {
+        self.expires_at.is_some()
     }
 
     /// Owner filter for queries: admins see every run.
@@ -166,7 +184,7 @@ mod tests {
     #[test]
     fn admins_have_no_owner_filter() {
         let id = Uuid::now_v7();
-        assert_eq!(Caller { user_id: id, role: Role::Member }.owner_filter(), Some(id));
-        assert_eq!(Caller { user_id: id, role: Role::Admin }.owner_filter(), None);
+        assert_eq!(Caller { user_id: id, role: Role::Member, expires_at: None }.owner_filter(), Some(id));
+        assert_eq!(Caller { user_id: id, role: Role::Admin, expires_at: None }.owner_filter(), None);
     }
 }

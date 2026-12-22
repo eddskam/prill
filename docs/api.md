@@ -3,10 +3,14 @@
 All endpoints are under `/api/v1`. Errors always look like
 `{"error": {"code": "not_found", "message": "dataset not found"}}`.
 Lists use cursor pagination: `?limit=25&cursor=<next_cursor>`.
+A server open to the public may limit requests per client address: over a
+limit is `429` (`rate_limited`), with the seconds to wait in `Retry-After`.
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/auth/register`, `/auth/login` | Sets an httpOnly session cookie and returns a bearer token |
+| POST | `/auth/register`, `/auth/login` | Sets an httpOnly session cookie and returns a bearer token. `403` for sign-up on a server that takes no new accounts |
+| POST | `/auth/guest` | Body `{}`. "Try the demo": an account of your own without signing up, with a sample dataset, eval and runs, all deleted after a day. Returns a session plus `run_id`, a run in progress (or `null`). `403` where guests aren't allowed, `409` when the demo is full |
+| GET | `/auth/options` | `{"signup", "guest"}`: which of those this server allows |
 | POST | `/auth/logout` | Clears the cookie |
 | GET | `/auth/me` | |
 | GET | `/provider-models[/{id}]` | `?include_disabled=true` |

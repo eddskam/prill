@@ -151,6 +151,7 @@ real models, ports, single services and the web app's internals.
 13. [Images and deployment](docs/adr/0013-images-and-deployment.md)
 14. [The desktop app](docs/adr/0014-desktop-app.md)
 15. [Services, not a modular monolith](docs/adr/0015-services-not-a-modular-monolith.md)
+16. [Guests, and a server open to the public](docs/adr/0016-guests-and-public-demo.md)
 
 </details>
 

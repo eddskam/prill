@@ -357,6 +357,7 @@ async fn run_event(
                     price_out_micros_per_mtok: u64::try_from(j.price_out_micros_per_mtok).unwrap_or(0),
                     total_tasks: 0,
                 }),
+                expires_at_ms: run.expires_at.map_or(0, |t| t.timestamp_millis()),
             })
         }
         "finished" => {

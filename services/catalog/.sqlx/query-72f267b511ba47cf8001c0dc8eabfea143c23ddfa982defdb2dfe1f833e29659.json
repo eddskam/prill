@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, owner_id, name, description, latest_version, created_at, updated_at\n           FROM evals\n           WHERE ($1::uuid IS NULL OR owner_id = $1)\n             AND ($2::uuid IS NULL OR id < $2)\n           ORDER BY id DESC\n           LIMIT $3",
+  "query": "SELECT id, owner_id, name, description, latest_version, created_at, updated_at\n           FROM datasets\n           WHERE (owner_id = $1 OR ($1::uuid IS NULL AND NOT EXISTS (\n                   SELECT 1 FROM users u WHERE u.id = owner_id AND u.expires_at IS NOT NULL)))\n             AND ($2::uuid IS NULL OR id < $2)\n           ORDER BY id DESC\n           LIMIT $3",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "evals",
+            "table": "datasets",
             "name": "id"
           }
         }
@@ -20,7 +20,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "evals",
+            "table": "datasets",
             "name": "owner_id"
           }
         }
@@ -31,7 +31,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "evals",
+            "table": "datasets",
             "name": "name"
           }
         }
@@ -42,7 +42,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "evals",
+            "table": "datasets",
             "name": "description"
           }
         }
@@ -53,7 +53,7 @@
         "type_info": "Int4",
         "origin": {
           "Table": {
-            "table": "evals",
+            "table": "datasets",
             "name": "latest_version"
           }
         }
@@ -64,7 +64,7 @@
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "evals",
+            "table": "datasets",
             "name": "created_at"
           }
         }
@@ -75,7 +75,7 @@
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
-            "table": "evals",
+            "table": "datasets",
             "name": "updated_at"
           }
         }
@@ -98,5 +98,5 @@
       false
     ]
   },
-  "hash": "2571aee51ab594a52d4de6d87ab7cfcb8168eb39b2fcb9d6601e211167bf4c8f"
+  "hash": "72f267b511ba47cf8001c0dc8eabfea143c23ddfa982defdb2dfe1f833e29659"
 }

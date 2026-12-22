@@ -39,6 +39,8 @@ pub struct RunRow {
     pub judge: Option<serde_json::Value>,
     /// The `traceparent` of the request that created the run, if traced.
     pub trace_parent: Option<String>,
+    /// Set on guests' runs: when they are to be deleted.
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 /// The judge of an llm_judge run, as the Catalog had it at creation.
@@ -89,6 +91,7 @@ pub struct NewRun<'a> {
     pub sample_count: i32,
     pub judge: Option<&'a serde_json::Value>,
     pub trace_parent: Option<&'a str>,
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 pub struct NewRunModel {
@@ -126,8 +129,10 @@ pub async fn insert_run(pool: &PgPool, run: &NewRun<'_>, models: &[NewRunModel])
         RunRow,
         r#"INSERT INTO runs (id, owner_id, owner_role, eval_id, eval_name, eval_version, eval_version_id,
                              dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,
-                             max_output_tokens, sample_count, model_count, total_tasks, judge, trace_parent)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14::int4 * $15::int4, $16, $17)
+                             max_output_tokens, sample_count, model_count, total_tasks, judge, trace_parent,
+                             expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14::int4 * $15::int4, $16, $17,
+                   $18)
            RETURNING *"#,
         run.id,
         run.owner_id,
@@ -146,6 +151,7 @@ pub async fn insert_run(pool: &PgPool, run: &NewRun<'_>, models: &[NewRunModel])
         model_count,
         run.judge,
         run.trace_parent,
+        run.expires_at,
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -196,7 +202,9 @@ pub async fn run_models(db: impl PgExecutor<'_>, run_id: Uuid) -> sqlx::Result<V
     .await
 }
 
-/// Newest first, keyset-paginated on id (UUIDv7, so time-ordered).
+/// Newest first, keyset-paginated on id (UUIDv7, so time-ordered). Without
+/// an owner (an admin's list), guests' runs are left out: they would bury
+/// everyone else's.
 pub async fn list_runs(
     db: impl PgExecutor<'_>,
     owner: Option<Uuid>,
@@ -207,7 +215,7 @@ pub async fn list_runs(
     sqlx::query_as!(
         RunRow,
         r#"SELECT * FROM runs
-           WHERE ($1::uuid IS NULL OR owner_id = $1)
+           WHERE (owner_id = $1 OR ($1::uuid IS NULL AND expires_at IS NULL))
              AND ($2::uuid IS NULL OR eval_id = $2)
              AND ($3::uuid IS NULL OR id < $3)
            ORDER BY id DESC LIMIT $4"#,
@@ -880,6 +888,7 @@ pub async fn insert_rerun(
     original: &RunRow,
     tasks: &[ErroredTask],
     trace_parent: Option<&str>,
+    expires_at: Option<DateTime<Utc>>,
 ) -> sqlx::Result<RunRow> {
     let mut models: Vec<Uuid> = Vec::new();
     for t in tasks {
@@ -900,10 +909,11 @@ pub async fn insert_rerun(
         r#"INSERT INTO runs (id, owner_id, owner_role, eval_id, eval_name, eval_version, eval_version_id,
                              dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,
                              max_output_tokens, status, sample_count, model_count, total_tasks,
-                             expanded_samples, started_at, retry_of, judge, trace_parent)
+                             expanded_samples, started_at, retry_of, judge, trace_parent,
+                             expires_at)
            SELECT $1, $2, owner_role, eval_id, eval_name, eval_version, eval_version_id,
                   dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,
-                  max_output_tokens, 'running', $4, $5, $6, $4, now(), id, judge, $7
+                  max_output_tokens, 'running', $4, $5, $6, $4, now(), id, judge, $7, $8
            FROM runs WHERE id = $3
            RETURNING *"#,
         new_id,
@@ -913,6 +923,7 @@ pub async fn insert_rerun(
         model_count,
         total,
         trace_parent,
+        expires_at,
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -969,4 +980,62 @@ pub async fn unfinished_runs_of(pool: &PgPool, owner_id: Uuid) -> sqlx::Result<i
     )
     .fetch_one(pool)
     .await
+}
+
+/// Runs a member started in the last 24 hours, whatever became of them.
+pub async fn runs_in_last_day(pool: &PgPool, owner_id: Uuid) -> sqlx::Result<i64> {
+    sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM runs
+           WHERE owner_id = $1 AND created_at > now() - interval '24 hours'"#,
+        owner_id
+    )
+    .fetch_one(pool)
+    .await
+}
+
+// ---------- guests' runs ----------
+
+/// Expired runs that are still going.
+pub async fn expired_unfinished_runs(pool: &PgPool, limit: i64) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar!(
+        r#"SELECT id FROM runs
+           WHERE expires_at < now() AND status IN ('pending', 'expanding', 'running')
+           ORDER BY expires_at LIMIT $1"#,
+        limit
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// Deletes one run that expired before `cutoff`, with its tasks and events.
+/// It must have finished and announced it, unless it expired before `stuck`:
+/// then it is never going to. Returns whether there was one.
+pub async fn delete_expired_run(
+    pool: &PgPool,
+    cutoff: DateTime<Utc>,
+    stuck: DateTime<Utc>,
+) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let Some(id) = sqlx::query_scalar!(
+        r#"SELECT id FROM runs r
+           WHERE expires_at < $1
+             AND (expires_at < $2
+                  OR (status IN ('completed', 'failed', 'cancelled')
+                      AND NOT EXISTS (SELECT 1 FROM run_events e
+                                      WHERE e.run_id = r.id AND e.published_at IS NULL)))
+           ORDER BY expires_at LIMIT 1
+           FOR UPDATE SKIP LOCKED"#,
+        cutoff,
+        stuck
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(false);
+    };
+    sqlx::query!("DELETE FROM tasks WHERE run_id = $1", id).execute(&mut *tx).await?;
+    sqlx::query!("DELETE FROM run_events WHERE run_id = $1", id).execute(&mut *tx).await?;
+    sqlx::query!("DELETE FROM runs WHERE id = $1", id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(true)
 }

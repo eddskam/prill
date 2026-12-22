@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::Settings;
 use crate::consumer::ResultsConsumer;
+use crate::guests;
 use crate::progress::{Dirty, Publisher};
 use crate::service::ResultsGrpc;
 
@@ -30,7 +31,8 @@ pub async fn connect(database_url: &str, max_connections: u32) -> sqlx::Result<P
 }
 
 /// Runs the Results service until `shutdown` is cancelled: the gRPC API,
-/// the Kafka consumer and the progress publisher. If any of them fails or
+/// the Kafka consumer, the progress publisher and the clean-up of guests'
+/// runs. If any of them fails or
 /// stops on its own, `shutdown` is cancelled and the rest stop too.
 pub async fn run(
     listener: TcpListener,
@@ -70,6 +72,12 @@ pub async fn run(
     let token = shutdown.clone();
     tasks.spawn(async move {
         publisher.run(token).await;
+        Ok(())
+    });
+
+    let (token, guest_pool) = (shutdown.clone(), pool.clone());
+    tasks.spawn(async move {
+        guests::run(guest_pool, token).await;
         Ok(())
     });
 

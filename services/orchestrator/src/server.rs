@@ -20,6 +20,7 @@ use tonic::transport::Channel;
 use crate::config::Settings;
 use crate::expander::Expander;
 use crate::flags::CancelFlags;
+use crate::guests;
 use crate::leases::{LeaseConsumer, Sweeper};
 use crate::relay::Relay;
 use crate::results::ResultsConsumer;
@@ -62,8 +63,8 @@ async fn report_backlog(pool: PgPool, shutdown: CancellationToken) {
 }
 
 /// Runs the Orchestrator until `shutdown` is cancelled: the gRPC API, the
-/// expander, the outbox relay, the results and lease consumers, and the lease
-/// sweeper. If any of them fails or stops on its own, `shutdown` is cancelled
+/// expander, the outbox relay, the results and lease consumers, the lease
+/// sweeper, and the clean-up of guests' runs. If any of them fails or stops on its own, `shutdown` is cancelled
 /// and the rest stop too.
 pub async fn run(
     listener: TcpListener,
@@ -148,6 +149,12 @@ pub async fn run(
     let token = shutdown.clone();
     tasks.spawn(async move {
         sweeper.run(token).await;
+        Ok(())
+    });
+    let token = shutdown.clone();
+    let (guest_pool, wakeup) = (pool.clone(), relay_wakeup.clone());
+    tasks.spawn(async move {
+        guests::run(guest_pool, wakeup, token).await;
         Ok(())
     });
     let token = shutdown.clone();

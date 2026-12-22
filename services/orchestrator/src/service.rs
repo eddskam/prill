@@ -51,13 +51,21 @@ impl OrchestratorGrpc {
         self
     }
 
-    /// Refuses a member's new run while they have too many unfinished ones.
-    /// A soft cap: two runs started at the same instant may both get in.
-    async fn check_active_runs(&self, caller: Caller) -> Result<()> {
-        let Some(max) = self.limits.max_active_runs_per_user else { return Ok(()) };
+    /// Refuses a member's new run once they have started too many today, or
+    /// while too many are unfinished. Soft caps: two runs started at the same
+    /// instant may both get in.
+    async fn check_run_count(&self, caller: Caller) -> Result<()> {
         if caller.role == model::Role::Admin {
             return Ok(());
         }
+        if let Some(max) = self.limits.max_runs_per_user_per_day
+            && repo::runs_in_last_day(&self.pool, caller.user_id).await? >= i64::from(max)
+        {
+            return Err(OrchError::FailedPrecondition(format!(
+                "you have started {max} runs in the last 24 hours, the most this server allows"
+            )));
+        }
+        let Some(max) = self.limits.max_active_runs_per_user else { return Ok(()) };
         let active = repo::unfinished_runs_of(&self.pool, caller.user_id).await?;
         if active >= i64::from(max) {
             return Err(OrchError::FailedPrecondition(format!(
@@ -94,7 +102,7 @@ impl OrchestratorGrpc {
             n => n,
         };
 
-        self.check_active_runs(caller).await?;
+        self.check_run_count(caller).await?;
 
         // The Catalog checks the caller may read the eval (and its dataset).
         let snapshot = self
@@ -122,10 +130,13 @@ impl OrchestratorGrpc {
         // The judge is fixed now, like the models: name, limits and price.
         let judge = match &scorer {
             scorer::Config::LlmJudge(c) => {
-                let judge = self.runnable_model(c.judge_provider_model_id).await.map_err(|e| match e {
-                    OrchError::FailedPrecondition(m) => OrchError::FailedPrecondition(format!("judge: {m}")),
-                    other => other,
-                })?;
+                let judge =
+                    self.runnable_model(caller, c.judge_provider_model_id).await.map_err(|e| match e {
+                        OrchError::FailedPrecondition(m) => {
+                            OrchError::FailedPrecondition(format!("judge: {m}"))
+                        }
+                        other => other,
+                    })?;
                 Some(serde_json::to_value(judge.into_judge()).expect("a judge serializes"))
             }
             _ => None,
@@ -134,7 +145,7 @@ impl OrchestratorGrpc {
 
         let mut models = Vec::with_capacity(model_ids.len());
         for model_id in &model_ids {
-            models.push(self.runnable_model(*model_id).await?);
+            models.push(self.runnable_model(caller, *model_id).await?);
         }
 
         // The relay publishes the tasks later; this is how they find this trace.
@@ -158,6 +169,7 @@ impl OrchestratorGrpc {
                 sample_count: i32::try_from(dataset.sample_count).map_err(|_| incomplete())?,
                 judge: judge.as_ref(),
                 trace_parent: trace_parent.as_deref(),
+                expires_at: caller.expires_at,
             },
             &models,
         )
@@ -167,8 +179,8 @@ impl OrchestratorGrpc {
         Ok(run_to_proto(&row))
     }
 
-    /// Looks a model up in the Catalog and checks it can run today.
-    async fn runnable_model(&self, model_id: Uuid) -> Result<NewRunModel> {
+    /// Looks a model up in the Catalog and checks the caller can run it today.
+    async fn runnable_model(&self, caller: Caller, model_id: Uuid) -> Result<NewRunModel> {
         let m = self
             .catalog
             .clone()
@@ -183,6 +195,14 @@ impl OrchestratorGrpc {
         let Some(provider) = model::provider_to_db(provider) else {
             return Err(OrchError::FailedPrecondition(format!("model {} has no provider", m.display_name)));
         };
+        // Anyone can become a guest, so guests never spend real money, even
+        // on a server that has provider keys.
+        if caller.is_guest() && provider != "mock" {
+            return Err(OrchError::FailedPrecondition(format!(
+                "guests can only run the mock models, not {}",
+                m.display_name
+            )));
+        }
         Ok(NewRunModel {
             provider_model_id: model_id,
             provider,
@@ -242,16 +262,16 @@ impl OrchestratorGrpc {
         if errored.is_empty() {
             return Err(OrchError::FailedPrecondition("the run has no errored tasks to re-run".into()));
         }
-        self.check_active_runs(caller).await?;
+        self.check_run_count(caller).await?;
         // Models must still be enabled; the run keeps the original's prices.
         let mut checked = HashSet::new();
         for t in &errored {
             if checked.insert(t.provider_model_id) {
-                self.runnable_model(t.provider_model_id).await?;
+                self.runnable_model(caller, t.provider_model_id).await?;
             }
         }
         if let Some(judge) = repo::JudgeModel::from_row(&original) {
-            self.runnable_model(judge.provider_model_id).await?;
+            self.runnable_model(caller, judge.provider_model_id).await?;
         }
         let trace_parent = telemetry::traceparent();
         let row = repo::insert_rerun(
@@ -261,6 +281,7 @@ impl OrchestratorGrpc {
             &original,
             &errored,
             trace_parent.as_deref(),
+            caller.expires_at,
         )
         .await?;
         tracing::info!(run_id = %row.id, retry_of = %run_id, tasks = errored.len(), "re-run created");

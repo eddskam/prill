@@ -1,4 +1,4 @@
-//! Idempotent startup data: the configured admin account and the Mock model.
+//! Idempotent startup data: the configured admin account and the Mock models.
 
 use sqlx::PgPool;
 
@@ -27,22 +27,28 @@ pub async fn run(pool: &PgPool, cfg: &SeedConfig) -> Result<()> {
     }
 
     if cfg.mock_model {
-        let inserted = provider_models::insert_if_absent(
-            pool,
-            provider_models::NewProviderModel {
-                id: prill_common::id::new_id(),
-                provider: Provider::Mock.as_str(),
-                model_name: "mock-echo",
-                display_name: "Mock (echo)",
-                rpm_limit: 600_000,
-                tpm_limit: 100_000_000,
-                price_in_micros_per_mtok: 0,
-                price_out_micros_per_mtok: 0,
-            },
-        )
-        .await?;
-        if inserted {
-            tracing::info!("seeded mock provider model");
+        // Two, so there is something to compare: the mock provider answers
+        // for the second one less accurately, and it isn't free.
+        for (model_name, display_name, price_in, price_out) in
+            [("mock-echo", "Mock (echo)", 0, 0), ("mock-sloppy", "Mock Sloppy", 250_000, 1_250_000)]
+        {
+            let inserted = provider_models::insert_if_absent(
+                pool,
+                provider_models::NewProviderModel {
+                    id: prill_common::id::new_id(),
+                    provider: Provider::Mock.as_str(),
+                    model_name,
+                    display_name,
+                    rpm_limit: 600_000,
+                    tpm_limit: 100_000_000,
+                    price_in_micros_per_mtok: price_in,
+                    price_out_micros_per_mtok: price_out,
+                },
+            )
+            .await?;
+            if inserted {
+                tracing::info!(model_name, "seeded mock provider model");
+            }
         }
     }
     Ok(())

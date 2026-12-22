@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { desktop, isDesktop } from "@/lib/desktop";
+import { formatDate } from "@/lib/format";
 import { applyTheme, savedTheme, type Theme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
@@ -29,12 +30,13 @@ export function AppShell() {
   const logout = useLogout();
   const navigate = useNavigate();
   const [theme, setTheme] = useState<Theme>(savedTheme);
+  const guestUntil = me?.expires_at;
   const links = me?.role === "admin" ? [...nav, { to: "/models", label: "Models" }] : nav;
 
   return (
     <div className="min-h-screen">
       <header className="bg-background/90 sticky top-0 z-40 border-b backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-6xl items-center gap-6 px-4">
+        <div className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4 sm:gap-6">
           <NavLink to="/runs" className="flex items-center gap-2 font-semibold">
             <FlaskConical className="text-primary size-5" />
             Prill
@@ -46,7 +48,7 @@ export function AppShell() {
                 to={l.to}
                 className={({ isActive }) =>
                   cn(
-                    "text-muted-foreground hover:text-foreground rounded-md px-3 py-1.5 transition-colors",
+                    "text-muted-foreground hover:text-foreground rounded-md px-2 py-1.5 transition-colors sm:px-3",
                     isActive && "bg-accent text-foreground font-medium",
                   )
                 }
@@ -59,12 +61,14 @@ export function AppShell() {
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="sm" className="max-w-56 truncate">
-                  {me?.email}
+                  {guestUntil ? "Guest" : me?.email}
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-52">
                 <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
-                  Signed in as {me?.role}
+                  {guestUntil
+                    ? "Once you leave, you can't return to this space."
+                    : `Signed in as ${me?.role}`}
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuLabel className="text-xs">Theme</DropdownMenuLabel>
@@ -106,13 +110,19 @@ export function AppShell() {
                 <DropdownMenuItem
                   onSelect={() => logout.mutate(undefined, { onSettled: () => navigate("/login") })}
                 >
-                  <LogOut /> Sign out
+                  <LogOut /> {guestUntil ? "Leave the demo" : "Sign out"}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
         </div>
       </header>
+      {guestUntil && (
+        <p className="bg-muted/60 text-muted-foreground border-b px-4 py-2 text-center text-sm">
+          You're trying Prill as a guest. The models are simulated, and everything here is deleted after{" "}
+          {formatDate(guestUntil)}.
+        </p>
+      )}
       <main className="mx-auto max-w-6xl px-4 py-8">
         <Outlet />
       </main>

@@ -17,6 +17,7 @@
 //! request just waits, as a stuck provider would. Tests and the chaos script
 //! use it to exercise workers' leases.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::extract::State;
@@ -36,6 +37,8 @@ pub const VERDICT_HEADER: &str = "x-mock-verdict-b64";
 pub struct Behaviour {
     /// Fraction of prompts answered correctly when the expected answer is known.
     pub accuracy: f64,
+    /// Accuracy of particular models, by name, in place of `accuracy`.
+    pub model_accuracy: HashMap<String, f64>,
     pub min_latency: Duration,
     pub max_latency: Duration,
     /// Fraction of requests that fail with 429, 500 or 529 (random per request).
@@ -53,6 +56,7 @@ impl Default for Behaviour {
     fn default() -> Self {
         Behaviour {
             accuracy: 0.8,
+            model_accuracy: HashMap::new(),
             min_latency: Duration::from_millis(50),
             max_latency: Duration::from_millis(400),
             error_rate: 0.0,
@@ -150,7 +154,10 @@ async fn messages(State(b): State<Behaviour>, headers: HeaderMap, body: axum::bo
     };
     let mut answer = match header(VERDICT_HEADER) {
         Some(verdict) => verdict,
-        None => answer(&b, seed, &prompt, header(EXPECTED_HEADER).as_deref()),
+        None => {
+            let accuracy = b.model_accuracy.get(&req.model).copied().unwrap_or(b.accuracy);
+            answer(accuracy, seed, &prompt, header(EXPECTED_HEADER).as_deref())
+        }
     };
     // Roughly 4 characters per token, like real tokenizers on English text.
     let max_chars = (req.max_tokens as usize).saturating_mul(4);
@@ -174,14 +181,14 @@ async fn messages(State(b): State<Behaviour>, headers: HeaderMap, body: axum::bo
     .into_response()
 }
 
-fn answer(b: &Behaviour, seed: u64, prompt: &str, expected: Option<&str>) -> String {
+fn answer(accuracy: f64, seed: u64, prompt: &str, expected: Option<&str>) -> String {
     let Some(expected) = expected else {
         let head: String = prompt.chars().take(60).collect();
         return format!("Mock answer to: {head}");
     };
     // An independent slice of the seed, mapped to [0, 1).
     let roll = (seed >> 11) as f64 / (1u64 << 53) as f64;
-    if roll < b.accuracy {
+    if roll < accuracy {
         return expected.to_owned();
     }
     match expected.trim().parse::<i64>() {
@@ -268,6 +275,19 @@ mod tests {
             }
         }
         assert!((280..=360).contains(&correct), "{correct}/400 correct");
+    }
+
+    #[tokio::test]
+    async fn a_model_can_have_its_own_accuracy() {
+        let b = Behaviour {
+            accuracy: 1.0,
+            model_accuracy: HashMap::from([("mock-sloppy".into(), 0.0)]),
+            ..fast()
+        };
+        let (_, good) = call(b.clone(), body("mock-echo", "What is 2 + 2?"), Some("4")).await;
+        let (_, bad) = call(b, body("mock-sloppy", "What is 2 + 2?"), Some("4")).await;
+        assert_eq!(good["content"][0]["text"], "4");
+        assert_ne!(bad["content"][0]["text"], "4");
     }
 
     #[tokio::test]

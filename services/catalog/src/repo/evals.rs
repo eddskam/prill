@@ -109,7 +109,9 @@ pub async fn get(db: impl PgExecutor<'_>, id: Uuid, owner: Option<Uuid>) -> sqlx
     .await
 }
 
-/// Newest first; fetches `limit + 1` rows so the caller can detect a next page.
+/// Newest first; fetches `limit + 1` rows so the caller can detect a next
+/// page. Without an owner, guests' evals are left out, as in
+/// [`super::datasets::list`].
 pub async fn list(
     db: impl PgExecutor<'_>,
     owner: Option<Uuid>,
@@ -120,7 +122,8 @@ pub async fn list(
         EvalRow,
         r#"SELECT id, owner_id, name, description, latest_version, created_at, updated_at
            FROM evals
-           WHERE ($1::uuid IS NULL OR owner_id = $1)
+           WHERE (owner_id = $1 OR ($1::uuid IS NULL AND NOT EXISTS (
+                   SELECT 1 FROM users u WHERE u.id = owner_id AND u.expires_at IS NOT NULL)))
              AND ($2::uuid IS NULL OR id < $2)
            ORDER BY id DESC
            LIMIT $3"#,

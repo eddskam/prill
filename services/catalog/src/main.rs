@@ -27,7 +27,10 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("CATALOG_REDIS_URL is unset: limit changes reach Workers only with new runs");
     }
     tokio::spawn(limits.clone().run(pool.clone()));
-    let service = CatalogGrpc::new(pool, store, cfg.max_upload_bytes).with_limit_mirror(limits);
+    tokio::spawn(catalog::guests::run(pool.clone(), store.clone()));
+    let service = CatalogGrpc::new(pool, store, cfg.max_upload_bytes)
+        .with_limit_mirror(limits)
+        .with_limits((&cfg).into());
 
     let listener = tokio::net::TcpListener::bind(cfg.grpc_addr)
         .await

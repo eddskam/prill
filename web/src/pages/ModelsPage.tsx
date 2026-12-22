@@ -150,7 +150,7 @@ function ModelDialog({ model, onClose }: { model: ProviderModel | null; onClose:
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
-        <form onSubmit={submit} className="grid gap-4">
+        <form onSubmit={submit} className="grid grid-cols-1 gap-4">
           <DialogHeader>
             <DialogTitle>{model ? `Edit ${model.display_name}` : "Add a model"}</DialogTitle>
             <DialogDescription>

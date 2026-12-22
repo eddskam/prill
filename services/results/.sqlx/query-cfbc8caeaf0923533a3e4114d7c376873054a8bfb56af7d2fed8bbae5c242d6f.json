@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO runs (id, owner_id, eval_id, eval_name, eval_version, dataset_name, total_tasks, created_at,\n                             judge_display_name, judge_price_in_micros_per_mtok, judge_price_out_micros_per_mtok,\n                             expires_at)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)\n           ON CONFLICT (id) DO UPDATE SET\n             owner_id = EXCLUDED.owner_id, eval_id = EXCLUDED.eval_id, eval_name = EXCLUDED.eval_name,\n             eval_version = EXCLUDED.eval_version, dataset_name = EXCLUDED.dataset_name,\n             total_tasks = EXCLUDED.total_tasks, created_at = EXCLUDED.created_at,\n             judge_display_name = EXCLUDED.judge_display_name,\n             judge_price_in_micros_per_mtok = EXCLUDED.judge_price_in_micros_per_mtok,\n             judge_price_out_micros_per_mtok = EXCLUDED.judge_price_out_micros_per_mtok,\n             expires_at = EXCLUDED.expires_at, updated_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int4",
+        "Text",
+        "Int4",
+        "Timestamptz",
+        "Text",
+        "Int8",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cfbc8caeaf0923533a3e4114d7c376873054a8bfb56af7d2fed8bbae5c242d6f"
+}

@@ -58,6 +58,8 @@ pub struct User {
     pub email: String,
     pub role: Role,
     pub created_at: DateTime<Utc>,
+    /// Guests only: when their account ends and everything in it is deleted.
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 impl TryFrom<pb::User> for User {
@@ -68,6 +70,7 @@ impl TryFrom<pb::User> for User {
             id: u.id,
             email: u.email,
             created_at: ts(u.created_at_ms),
+            expires_at: ts_opt(u.expires_at_ms),
         })
     }
 }
@@ -86,6 +89,26 @@ pub struct Session {
     pub access_token: String,
     pub token_type: &'static str,
     pub expires_in: u64,
+}
+
+/// A visitor's new guest account.
+#[derive(Serialize, TS)]
+pub struct GuestSession {
+    #[serde(flatten)]
+    #[ts(flatten)]
+    pub session: Session,
+    /// A sample run already in progress, to land on. `null` if none could
+    /// be started.
+    pub run_id: Option<String>,
+}
+
+/// The ways into this server.
+#[derive(Serialize, TS)]
+pub struct AuthOptions {
+    /// Anyone may create an account.
+    pub signup: bool,
+    /// Visitors may try it as a guest.
+    pub guest: bool,
 }
 
 // ---------- provider models ----------

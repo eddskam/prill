@@ -6,6 +6,7 @@ use std::time::Duration;
 use catalog::domain::model::Role;
 use catalog::service::CatalogGrpc;
 use catalog::storage::DatasetStore;
+use prill_testkit::TestRedis;
 use reqwest::multipart::{Form, Part};
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
@@ -24,11 +25,11 @@ struct Stack {
 
 impl Stack {
     async fn start() -> Self {
-        Self::start_with(None).await
+        Self::start_with(|_| ()).await
     }
 
-    /// `web_dir`: a built web app for the BFF to serve.
-    async fn start_with(web_dir: Option<&std::path::Path>) -> Self {
+    /// With changes to the BFF's settings.
+    async fn start_with(configure: impl FnOnce(&mut bff::config::Config)) -> Self {
         let pg = Postgres::default().with_tag("16.6-alpine").start().await.unwrap();
         let port = pg.get_host_port_ipv4(5432).await.unwrap();
         let pool =
@@ -42,7 +43,7 @@ impl Stack {
         let svc = CatalogGrpc::new(pool.clone(), DatasetStore::in_memory(), MAX_UPLOAD);
         tokio::spawn(catalog::server::serve(grpc, svc, std::future::pending()));
 
-        let cfg = bff::config::Config {
+        let mut cfg = bff::config::Config {
             http_addr: "127.0.0.1:0".parse().unwrap(),
             metrics_addr: None,
             catalog_url: format!("http://{grpc_addr}"),
@@ -56,10 +57,18 @@ impl Stack {
             max_upload_bytes: MAX_UPLOAD,
             request_timeout_secs: 30,
             cors_origins: vec!["tauri://localhost".into()],
-            web_dir: web_dir.map(Into::into),
+            web_dir: None,
+            signup: true,
+            guest_access: false,
+            trust_forwarded_for: false,
+            sign_ins_per_minute: 0,
+            guests_per_hour: 0,
+            writes_per_minute: 0,
         };
+        configure(&mut cfg);
         let state = bff::app::state(&cfg).unwrap();
-        let app = bff::app::router(state, Duration::from_secs(30), web_dir);
+        let app = bff::app::router(state, Duration::from_secs(30), cfg.web_dir.as_deref())
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
         let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", http.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(http, app).await.unwrap() });
@@ -479,7 +488,7 @@ async fn serves_the_web_app_with_client_routes_and_cache_headers() {
     std::fs::create_dir_all(dir.join("assets")).unwrap();
     std::fs::write(dir.join("index.html"), "<!doctype html><div id=root></div>").unwrap();
     std::fs::write(dir.join("assets/app-3f9a.js"), "console.log(1)").unwrap();
-    let s = Stack::start_with(Some(&dir)).await;
+    let s = Stack::start_with(|c| c.web_dir = Some(dir.clone())).await;
     let http = Client::new();
     let get = |path: &str| http.get(s.url(path)).send();
 
@@ -501,4 +510,104 @@ async fn serves_the_web_app_with_client_routes_and_cache_headers() {
     let (status, code) = error_code(get("/api/v1/runs").await.unwrap()).await;
     assert_eq!((status, code.as_str()), (StatusCode::UNAUTHORIZED, "unauthenticated"));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Signs in as nobody, from the address a proxy would report.
+async fn guess(s: &Stack, forwarded: &str) -> reqwest::Response {
+    Client::new()
+        .post(s.url("/api/v1/auth/login"))
+        .header("x-forwarded-for", forwarded)
+        .json(&json!({ "email": "nobody@example.com", "password": "wrong-password" }))
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn rate_limits_count_each_client_on_its_own() {
+    let redis = TestRedis::start().await;
+    let s = Stack::start_with(|c| {
+        c.redis_url = redis.url.clone();
+        c.trust_forwarded_for = true;
+        c.sign_ins_per_minute = 3;
+        c.writes_per_minute = 2;
+    })
+    .await;
+
+    // Claiming other addresses doesn't help: the proxy's entry comes last.
+    for i in 0..3 {
+        let res = guess(&s, &format!("10.9.9.{i}, 203.0.113.7")).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+    let res = guess(&s, "10.9.9.9, 203.0.113.7").await;
+    let wait: u64 = res.headers()["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!((1..=60).contains(&wait), "{wait}");
+    assert_eq!(error_code(res).await, (StatusCode::TOO_MANY_REQUESTS, "rate_limited".into()));
+    assert_eq!(guess(&s, "203.0.113.8").await.status(), StatusCode::UNAUTHORIZED);
+
+    // Signing up shares that count; other changes have their own, and
+    // reading and signing out have none.
+    let c = Stack::browser();
+    s.register(&c, "ada@example.com").await;
+    let uploads =
+        [("a", StatusCode::CREATED), ("b", StatusCode::CREATED), ("c", StatusCode::TOO_MANY_REQUESTS)];
+    for (name, expected) in uploads {
+        assert_eq!(s.upload_new(&c, name, jsonl(1)).await.status(), expected);
+    }
+    for _ in 0..5 {
+        let res = c.get(s.url("/api/v1/datasets")).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    let res = c.post(s.url("/api/v1/auth/logout")).send().await.unwrap();
+    assert!(res.status().is_success(), "{}", res.status());
+}
+
+#[tokio::test]
+async fn an_unreachable_redis_does_not_lock_anyone_out() {
+    let s = Stack::start_with(|c| c.sign_ins_per_minute = 1).await;
+    for _ in 0..2 {
+        assert_eq!(guess(&s, "203.0.113.7").await.status(), StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[tokio::test]
+async fn a_server_can_take_guests_but_no_new_accounts() {
+    let s = Stack::start_with(|c| {
+        c.signup = false;
+        c.guest_access = true;
+    })
+    .await;
+    let options: Value =
+        Client::new().get(s.url("/api/v1/auth/options")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(options, json!({ "signup": false, "guest": true }));
+    let credentials = json!({ "email": "new@example.com", "password": PASSWORD });
+    let res = Client::new().post(s.url("/api/v1/auth/register")).json(&credentials).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    s.admin_client().await;
+
+    // Another site's form can't open a guest account in a visitor's browser.
+    let res = Client::new().post(s.url("/api/v1/auth/guest")).body("{}").send().await.unwrap();
+    assert!(res.status().is_client_error(), "{}", res.status());
+
+    // There is no Orchestrator here, so no sample runs: still a usable space.
+    let c = Stack::browser();
+    let res = c.post(s.url("/api/v1/auth/guest")).json(&json!({})).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let cookie = res.headers()["set-cookie"].to_str().unwrap().to_owned();
+    let session: Value = res.json().await.unwrap();
+    // The session outlasts the usual hour: a guest can't sign in again.
+    let lifetime = session["expires_in"].as_u64().unwrap();
+    assert!((86_000..=86_400).contains(&lifetime), "{lifetime}");
+    assert!(cookie.contains(&format!("Max-Age={lifetime}")), "no matching Max-Age");
+    assert_eq!((&session["run_id"], &session["user"]["role"]), (&Value::Null, &json!("member")));
+    let me: Value = c.get(s.url("/api/v1/auth/me")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(me, session["user"]);
+    assert!(me["expires_at"].is_string());
+    let datasets: Value = c.get(s.url("/api/v1/datasets")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(datasets["items"][0]["name"], "Arithmetic (sample)");
+
+    // By default it's the other way round.
+    let s = Stack::start().await;
+    let res = c.post(s.url("/api/v1/auth/guest")).json(&json!({})).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }

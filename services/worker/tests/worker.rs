@@ -77,6 +77,7 @@ async fn runs_scores_and_acknowledges_tasks() {
     let kafka = TestRedpanda::start().await;
     let url = mock(Behaviour {
         accuracy: 0.5,
+        model_accuracy: Default::default(),
         min_latency: Duration::ZERO,
         max_latency: Duration::from_millis(30),
         error_rate: 0.0,

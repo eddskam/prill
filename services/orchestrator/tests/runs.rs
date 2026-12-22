@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use orchestrator::config::{Limits, Settings};
 use orchestrator::expander::Expander;
+use orchestrator::guests;
 use orchestrator::repo;
 use orchestrator::service::OrchestratorGrpc;
 use prill_messaging::rdkafka::consumer::{Consumer, StreamConsumer};
@@ -322,7 +323,11 @@ async fn members_are_held_to_the_servers_run_limits() {
         Arc::new(Notify::new()),
         Arc::new(Notify::new()),
     )
-    .with_limits(Limits { max_tasks_per_run: Some(10), max_active_runs_per_user: Some(2) });
+    .with_limits(Limits {
+        max_tasks_per_run: Some(10),
+        max_active_runs_per_user: Some(2),
+        max_runs_per_user_per_day: Some(3),
+    });
 
     let owner = catalog.member("owner@example.com").await;
     let (admin, _) = catalog.admin().await;
@@ -345,6 +350,15 @@ async fn members_are_held_to_the_servers_run_limits() {
     let err = start(&owner, &[&m1]).await.unwrap_err();
     assert_eq!(err.code(), Code::FailedPrecondition);
     assert!(err.message().contains("2 runs in progress"), "{}", err.message());
+
+    // One finishes: a third may start, the last for the day.
+    sqlx::query("UPDATE runs SET status = 'completed'").execute(&pool).await.unwrap();
+    start(&owner, &[&m1]).await.unwrap();
+    let err = start(&owner, &[&m1]).await.unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert!(err.message().contains("in the last 24 hours"), "{}", err.message());
+    sqlx::query("UPDATE runs SET created_at = now() - interval '25 hours'").execute(&pool).await.unwrap();
+    start(&owner, &[&m1]).await.unwrap();
 
     // Admins aren't limited.
     start(&admin, &[&m1, &m2]).await.unwrap();
@@ -607,4 +621,95 @@ async fn tasks_carry_limits_and_judge_and_runs_share_the_queue_fairly() {
     assert_eq!(finished, 1);
     let again = repo::record_outcomes(&pool, &[bad(small_tasks[2])]).await.unwrap();
     assert_eq!(again, [repo::Recorded::Duplicate], "a redelivered batch changes nothing");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guests_runs_end_and_are_deleted_with_the_guest() {
+    let (pg, kafka) = tokio::join!(TestPostgres::start(), TestRedpanda::start());
+    let catalog = TestCatalog::start(&pg.url("postgres")).await;
+    let pool = orchestrator_db(&pg).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut settings = Settings::new(&catalog.url, &kafka.brokers);
+    settings.poll_interval = Duration::from_millis(200);
+    let shutdown = CancellationToken::new();
+    let server = tokio::spawn(orchestrator::server::run(listener, pool.clone(), settings, shutdown.clone()));
+    let mut client = OrchestratorServiceClient::connect(format!("http://{addr}")).await.unwrap();
+    let run_events = prill_messaging::consumer(&kafka.brokers, "test-run-events", "test").unwrap();
+    run_events.subscribe(&[prill_messaging::RUNS_TOPIC]).unwrap();
+
+    let (admin, _) = catalog.admin().await;
+    let mock = catalog.mock_model(&admin, "mock-a").await;
+    let g = catalog.client().create_guest(cat::CreateGuestRequest {}).await.unwrap().into_inner();
+    let guest = cat::Caller { user_id: g.id, role: g.role, expires_at_ms: g.expires_at_ms };
+    let member = catalog.member("m@example.com").await;
+    let mut runs = Vec::new();
+    for who in [&guest, &member] {
+        let dataset = catalog.upload(who, "arithmetic", &arithmetic_jsonl(3)).await;
+        let eval = catalog.eval(who, &dataset.id, "{{input}}", cat::ScorerType::ExactMatch, "").await;
+        let run = client.create_run(create_run(who, &eval.eval_id, &[&mock])).await.unwrap().into_inner();
+
+        // Guests can't spend money, even where a provider is set up.
+        let real = cat::CreateProviderModelRequest {
+            caller: Some(admin.clone()),
+            provider: cat::Provider::Anthropic as i32,
+            model_name: format!("real-{}", runs.len()),
+            display_name: "Real".into(),
+            rpm_limit: 1,
+            tpm_limit: 1,
+            ..Default::default()
+        };
+        let real = catalog.client().create_provider_model(real).await.unwrap().into_inner();
+        if std::ptr::eq(who, &guest) {
+            let err = client.create_run(create_run(who, &eval.eval_id, &[&real])).await.unwrap_err();
+            assert_eq!(err.code(), Code::FailedPrecondition);
+            assert!(err.message().contains("mock models"), "{}", err.message());
+        }
+        runs.push(run.id);
+    }
+
+    // The expiry travels to the Results service with the run.
+    let mut expiry = HashMap::new();
+    while expiry.len() < 2 {
+        let msg = tokio::time::timeout(Duration::from_secs(30), run_events.recv()).await.unwrap().unwrap();
+        let e: ev::RunEvent = prill_messaging::decode(&msg, prill_messaging::RUN_EVENT_TYPE).unwrap();
+        if let Some(ev::run_event::Event::Started(s)) = e.event {
+            expiry.insert(e.run_id, s.expires_at_ms);
+        }
+    }
+    assert_eq!((expiry[&runs[0]], expiry[&runs[1]]), (guest.expires_at_ms, 0));
+
+    // An admin's list isn't full of guests' runs.
+    let list = |caller: &cat::Caller| {
+        let (mut c, req) =
+            (client.clone(), pb::ListRunsRequest { caller: Some(caller.clone()), ..Default::default() });
+        async move {
+            c.list_runs(req).await.unwrap().into_inner().runs.into_iter().map(|r| r.id).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(list(&admin).await, [runs[1].clone()]);
+    assert_eq!(list(&guest).await, [runs[0].clone()]);
+
+    // Time's up while the run is still going (there are no Workers): it is
+    // cancelled first, and deleted once that has gone through.
+    sqlx::query("UPDATE runs SET expires_at = now() - interval '2 hours' WHERE expires_at IS NOT NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let delete = || {
+        let (pool, token) = (pool.clone(), CancellationToken::new());
+        async move { guests::delete_expired(&pool, guests::GRACE, guests::STUCK, &token).await.unwrap() }
+    };
+    assert_eq!(delete().await, 0, "still running");
+    assert_eq!(guests::cancel_expired(&pool).await.unwrap(), 1);
+    eventually(Duration::from_secs(30), "the cancelled run to be deleted", || {
+        let d = delete();
+        async move { (d.await == 1).then_some(()) }
+    })
+    .await;
+    assert_eq!(count_tasks(&pool, &runs[0], None).await, 0);
+    assert_eq!(count_tasks(&pool, &runs[1], None).await, 3);
+    assert_eq!(list(&member).await, [runs[1].clone()]);
+    shutdown.cancel();
+    server.await.unwrap().unwrap();
 }

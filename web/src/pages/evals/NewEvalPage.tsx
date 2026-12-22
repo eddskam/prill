@@ -104,8 +104,8 @@ function EvalForm({ evalId, evalName, initial }: { evalId?: string; evalName?: s
         title={evalId ? `New version of ${evalName}` : "New eval"}
         description="Write the prompt each sample becomes, then choose how answers are scored."
       />
-      <form onSubmit={submit} className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <div className="grid content-start gap-5">
+      <form onSubmit={submit} className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 content-start gap-5">
           {!evalId && (
             <>
               <div className="grid gap-2">
@@ -200,7 +200,7 @@ function EvalForm({ evalId, evalName, initial }: { evalId?: string; evalName?: s
             </CardTitle>
             <CardDescription>Exactly what the models will be sent, for the first samples.</CardDescription>
           </CardHeader>
-          <CardContent className="grid gap-3" aria-live="polite">
+          <CardContent className="grid grid-cols-1 gap-3" aria-live="polite">
             {!datasetVersion ? (
               <p className="text-muted-foreground text-sm">Choose a dataset to see the rendered prompts.</p>
             ) : preview.isError ? (

@@ -7,6 +7,7 @@ pub mod config;
 pub mod error;
 pub mod expander;
 pub mod flags;
+pub mod guests;
 pub mod leases;
 pub mod model;
 pub mod relay;

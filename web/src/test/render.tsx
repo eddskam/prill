@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { createMemoryRouter, RouterProvider } from "react-router";
 
-import type { User } from "@/api/types";
+import type { AuthOptions, User } from "@/api/types";
 import { makeQueryClient } from "@/App";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { routes } from "@/router";
@@ -16,6 +16,7 @@ export const member: User = {
   email: "ada@example.com",
   role: "member",
   created_at: "2026-12-01T10:00:00Z",
+  expires_at: null,
 };
 
 /** The BFF answering `GET /auth/me` for `user` (or 401 for `null`). */
@@ -27,6 +28,11 @@ export function signedInAs(user: User | null) {
         : HttpResponse.json({ error: { code: "unauthenticated", message: "sign in" } }, { status: 401 }),
     ),
   );
+}
+
+/** The ways in that `GET /auth/options` reports. */
+export function waysIn(options: AuthOptions) {
+  server.use(http.get("/api/v1/auth/options", () => HttpResponse.json(options)));
 }
 
 /** Renders the whole app at `path`, with fresh caches. */

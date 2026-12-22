@@ -17,6 +17,8 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("binding {}", cfg.http_addr))?;
     tracing::info!(addr = %cfg.http_addr, catalog = %cfg.catalog_url, "bff listening");
+    // With the peer's address, for the rate limits.
+    let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
     axum::serve(listener, app).with_graceful_shutdown(prill_common::shutdown::signal()).await?;
     tracing::info!("bff stopped");
     Ok(())

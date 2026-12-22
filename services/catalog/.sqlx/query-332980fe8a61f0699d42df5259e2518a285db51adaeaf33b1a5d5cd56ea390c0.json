@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO users (id, email, password_hash, role)\n           VALUES ($1, $2, $3, $4)\n           RETURNING id, email, password_hash, role, created_at",
+  "query": "INSERT INTO users (id, email, role, expires_at) VALUES ($1, $2, 'member', $3)\n           RETURNING id, email, password_hash, role, created_at, expires_at",
   "describe": {
     "columns": [
       {
@@ -57,23 +57,34 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "expires_at"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
         "Text",
-        "Text",
-        "Text"
+        "Timestamptz"
       ]
     },
     "nullable": [
       false,
       false,
+      true,
       false,
       false,
-      false
+      true
     ]
   },
-  "hash": "49fb78f5005d2ffcb095baba44434c6d55ca9bdef218837963487f02f449e58e"
+  "hash": "332980fe8a61f0699d42df5259e2518a285db51adaeaf33b1a5d5cd56ea390c0"
 }
