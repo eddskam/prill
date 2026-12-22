@@ -61,4 +61,31 @@ pub struct Config {
         default_value = "tauri://localhost,http://tauri.localhost,https://tauri.localhost"
     )]
     pub cors_origins: Vec<String>,
+
+    /// Whether anyone may create an account. Off: only the admin and
+    /// accounts that already exist can sign in.
+    #[arg(long, env = "BFF_SIGNUP", default_value_t = true, action = clap::ArgAction::Set)]
+    pub signup: bool,
+
+    /// Whether visitors may try the server as a guest, without an account.
+    #[arg(long, env = "BFF_GUEST_ACCESS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub guest_access: bool,
+
+    /// Take a client's address from `X-Forwarded-For`. Only for a BFF that
+    /// clients can reach solely through a proxy that sets it.
+    #[arg(long, env = "BFF_TRUST_FORWARDED_FOR", default_value_t = false, action = clap::ArgAction::Set)]
+    pub trust_forwarded_for: bool,
+
+    /// Sign-ins and sign-ups allowed per client address and minute. 0: no
+    /// limit, here and below.
+    #[arg(long, env = "BFF_SIGN_INS_PER_MINUTE", default_value_t = 0)]
+    pub sign_ins_per_minute: u32,
+
+    /// Guest accounts allowed per client address and hour.
+    #[arg(long, env = "BFF_GUESTS_PER_HOUR", default_value_t = 0)]
+    pub guests_per_hour: u32,
+
+    /// Other requests that change something, per client address and minute.
+    #[arg(long, env = "BFF_WRITES_PER_MINUTE", default_value_t = 0)]
+    pub writes_per_minute: u32,
 }

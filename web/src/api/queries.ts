@@ -14,6 +14,7 @@ import {
 
 import { ApiError, http, query } from "./client";
 import type {
+  AuthOptions,
   Change,
   ComparedSample,
   CreateEval,
@@ -28,6 +29,7 @@ import type {
   EvalSnapshot,
   EvalSpec,
   EvalVersion,
+  GuestSession,
   Outcome,
   Page,
   PromptPreview,
@@ -46,6 +48,7 @@ import { desktop, isDesktop } from "@/lib/desktop";
 
 export const keys = {
   me: ["me"] as const,
+  authOptions: ["auth-options"] as const,
   models: ["models"] as const,
   datasets: ["datasets"] as const,
   dataset: (id: string) => ["datasets", id] as const,
@@ -99,11 +102,26 @@ export function useMe() {
   });
 }
 
-function useSessionMutation(path: string) {
+/** The ways into this server: a server from before this endpoint has only the usual two. */
+export function useAuthOptions() {
+  return useQuery({
+    queryKey: keys.authOptions,
+    queryFn: async (): Promise<AuthOptions> => {
+      try {
+        return await http.get<AuthOptions>("/auth/options");
+      } catch {
+        return { signup: true, guest: false };
+      }
+    },
+    staleTime: Infinity,
+  });
+}
+
+function useSessionMutation<Body, S extends Session>(path: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (body: Credentials) => {
-      const session = await http.post<Session>(path, body);
+    mutationFn: async (body: Body) => {
+      const session = await http.post<S>(path, body);
       // The desktop app has no cookie: it keeps the token in the keychain.
       if (isDesktop) await desktop.saveToken(session.access_token);
       return session;
@@ -116,8 +134,10 @@ function useSessionMutation(path: string) {
   });
 }
 
-export const useLogin = () => useSessionMutation("/auth/login");
-export const useRegister = () => useSessionMutation("/auth/register");
+export const useLogin = () => useSessionMutation<Credentials, Session>("/auth/login");
+export const useRegister = () => useSessionMutation<Credentials, Session>("/auth/register");
+/** Opens a guest space: no account needed, deleted after a day. */
+export const useTryDemo = () => useSessionMutation<Record<string, never>, GuestSession>("/auth/guest");
 
 export function useLogout() {
   const qc = useQueryClient();

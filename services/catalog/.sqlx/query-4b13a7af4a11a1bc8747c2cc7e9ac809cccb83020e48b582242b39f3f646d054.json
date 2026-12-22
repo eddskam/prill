@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, email, password_hash, role, created_at\n           FROM users WHERE lower(email) = lower($1)",
+  "query": "INSERT INTO users (id, email, password_hash, role)\n           VALUES ($1, $2, $3, $4)\n           RETURNING id, email, password_hash, role, created_at, expires_at",
   "describe": {
     "columns": [
       {
@@ -57,20 +57,35 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "expires_at"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
+        "Uuid",
+        "Text",
+        "Text",
         "Text"
       ]
     },
     "nullable": [
       false,
       false,
+      true,
       false,
       false,
-      false
+      true
     ]
   },
-  "hash": "5b695e74eedc42de3707a9ff65c06959261ed6ef8563a166ff7e0458c0f13b4e"
+  "hash": "4b13a7af4a11a1bc8747c2cc7e9ac809cccb83020e48b582242b39f3f646d054"
 }

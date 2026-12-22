@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, email, password_hash, role, created_at FROM users WHERE id = $1",
+  "query": "SELECT id, email, password_hash, role, created_at, expires_at FROM users WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -57,6 +57,17 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "expires_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -67,10 +78,11 @@
     "nullable": [
       false,
       false,
+      true,
       false,
       false,
-      false
+      true
     ]
   },
-  "hash": "b06d94a3b0a50b5ad68bb81494a0a6e902232caf6034a426b692f03ddde92b63"
+  "hash": "93ebebd21afe53205c3b026cb46d430723f8bbc5cc883e1670db9660bfa1ae1d"
 }

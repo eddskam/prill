@@ -81,7 +81,9 @@ impl Expander {
             repo::finish_expansion(&self.pool, run.id).await?;
             return Ok(());
         }
-        let caller = Caller { user_id: run.owner_id, role: Role::parse(&run.owner_role) }.to_proto();
+        let caller =
+            Caller { user_id: run.owner_id, role: Role::parse(&run.owner_role), expires_at: run.expires_at }
+                .to_proto();
         let models = repo::run_models(&self.pool, run.id).await?;
         let mut cursor = run.expansion_cursor.clone().unwrap_or_default();
         let mut done = run.expanded_samples;

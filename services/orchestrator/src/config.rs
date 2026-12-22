@@ -67,6 +67,11 @@ pub struct Config {
     /// 0: no limit.
     #[arg(long, env = "ORCH_MAX_ACTIVE_RUNS_PER_USER", default_value_t = 0)]
     pub max_active_runs_per_user: u32,
+
+    /// Most runs a member may start in 24 hours; admins are exempt.
+    /// 0: no limit.
+    #[arg(long, env = "ORCH_MAX_RUNS_PER_USER_PER_DAY", default_value_t = 0)]
+    pub max_runs_per_user_per_day: u32,
 }
 
 /// Caps on what members may start, for a server open to the public. Admins
@@ -75,6 +80,7 @@ pub struct Config {
 pub struct Limits {
     pub max_tasks_per_run: Option<u32>,
     pub max_active_runs_per_user: Option<u32>,
+    pub max_runs_per_user_per_day: Option<u32>,
 }
 
 impl From<&Config> for Limits {
@@ -83,6 +89,7 @@ impl From<&Config> for Limits {
         Limits {
             max_tasks_per_run: cap(c.max_tasks_per_run),
             max_active_runs_per_user: cap(c.max_active_runs_per_user),
+            max_runs_per_user_per_day: cap(c.max_runs_per_user_per_day),
         }
     }
 }

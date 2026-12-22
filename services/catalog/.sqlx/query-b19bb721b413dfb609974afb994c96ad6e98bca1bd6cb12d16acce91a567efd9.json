@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM eval_versions WHERE eval_id IN (SELECT id FROM evals WHERE owner_id = $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b19bb721b413dfb609974afb994c96ad6e98bca1bd6cb12d16acce91a567efd9"
+}

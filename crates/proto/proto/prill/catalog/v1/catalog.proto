@@ -16,6 +16,9 @@ package prill.catalog.v1;
 service CatalogService {
   // Users
   rpc CreateUser(CreateUserRequest) returns (User);
+  // A guest: a member without a password, deleted with everything it owns
+  // some time after `expires_at_ms`.
+  rpc CreateGuest(CreateGuestRequest) returns (User);
   rpc VerifyCredentials(VerifyCredentialsRequest) returns (User);
   rpc GetUser(GetUserRequest) returns (User);
 
@@ -55,6 +58,9 @@ enum Role {
 message Caller {
   string user_id = 1;
   Role role = 2;
+  // When a guest's account ends; 0 for everyone else. Whatever a guest
+  // creates carries this time, so each service can delete its own share.
+  int64 expires_at_ms = 3;
 }
 
 message PageRequest {
@@ -71,7 +77,11 @@ message User {
   string email = 2;
   Role role = 3;
   int64 created_at_ms = 4;
+  // Guests only; 0 otherwise.
+  int64 expires_at_ms = 5;
 }
+
+message CreateGuestRequest {}
 
 message CreateUserRequest {
   string email = 1;

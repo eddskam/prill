@@ -137,7 +137,7 @@ impl TestCatalog {
             .await
             .expect("create member")
             .into_inner();
-        pb::Caller { user_id: user.id, role: pb::Role::Member as i32 }
+        pb::Caller { user_id: user.id, role: pb::Role::Member as i32, expires_at_ms: 0 }
     }
 
     /// Admins can't be created over the API, so tests insert one directly.
@@ -147,7 +147,7 @@ impl TestCatalog {
         let email = format!("admin-{id}@example.com");
         let hash = catalog::domain::password::hash("password123".into()).await.expect("hash");
         catalog::repo::users::insert(&self.pool, id, &email, &hash, "admin").await.expect("insert admin");
-        (pb::Caller { user_id: id.to_string(), role: pb::Role::Admin as i32 }, email)
+        (pb::Caller { user_id: id.to_string(), role: pb::Role::Admin as i32, expires_at_ms: 0 }, email)
     }
 
     pub async fn mock_model(&self, admin: &pb::Caller, name: &str) -> pb::ProviderModel {

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM samples WHERE dataset_version_id IN (\n             SELECT v.id FROM dataset_versions v JOIN datasets d ON d.id = v.dataset_id WHERE d.owner_id = $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ed7c5c667f09dec785ae7a4dbdcd857bb016534c00737e10e542bd4f617fa6df"
+}

@@ -1,9 +1,12 @@
 //! One JSON error shape for every failure:
 //! `{"error": {"code": "not_found", "message": "dataset not found"}}`.
 
+use std::time::Duration;
+
 use axum::Json;
 use axum::extract::multipart::MultipartError;
 use axum::http::StatusCode;
+use axum::http::header::RETRY_AFTER;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use tonic::Code;
@@ -13,13 +16,15 @@ pub struct ApiError {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: String,
+    /// Sent as `Retry-After`.
+    pub retry_after: Option<Duration>,
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
 impl ApiError {
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
-        Self { status, code, message: message.into() }
+        Self { status, code, message: message.into(), retry_after: None }
     }
 
     pub fn bad_request(message: impl Into<String>) -> Self {
@@ -42,6 +47,23 @@ impl ApiError {
         )
     }
 
+    pub fn too_many_requests(wait: Duration) -> Self {
+        let secs = wait.as_millis().div_ceil(1000).max(1);
+        let when = match secs {
+            1 => "a second".to_owned(),
+            2..=90 => format!("{secs} seconds"),
+            _ => format!("{} minutes", secs.div_ceil(60)),
+        };
+        Self {
+            retry_after: Some(wait),
+            ..Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                format!("too many attempts from your network; try again in {when}"),
+            )
+        }
+    }
+
     pub fn internal() -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "internal error")
     }
@@ -50,7 +72,12 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let body = json!({ "error": { "code": self.code, "message": self.message } });
-        (self.status, Json(body)).into_response()
+        let mut res = (self.status, Json(body)).into_response();
+        if let Some(wait) = self.retry_after {
+            let secs = u64::try_from(wait.as_millis().div_ceil(1000)).unwrap_or(u64::MAX).max(1);
+            res.headers_mut().insert(RETRY_AFTER, secs.into());
+        }
+        res
     }
 }
 
@@ -112,6 +139,15 @@ mod tests {
         for (grpc, http) in cases {
             assert_eq!(ApiError::from(tonic::Status::new(grpc, "x")).status, http, "{grpc:?}");
         }
+    }
+
+    #[test]
+    fn rate_limits_say_when_to_come_back() {
+        let e = ApiError::too_many_requests(Duration::from_millis(41_200));
+        assert!(e.message.ends_with("try again in 42 seconds"), "{}", e.message);
+        assert_eq!(e.into_response().headers()[RETRY_AFTER], "42");
+        let e = ApiError::too_many_requests(Duration::from_secs(50 * 60));
+        assert!(e.message.ends_with("try again in 50 minutes"), "{}", e.message);
     }
 
     #[test]

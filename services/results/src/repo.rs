@@ -20,6 +20,8 @@ pub struct StartedRun<'a> {
     pub created_at: DateTime<Utc>,
     pub models: Vec<StartedModel<'a>>,
     pub judge: Option<StartedJudge<'a>>,
+    /// Set on guests' runs.
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 /// An llm_judge run's judge, priced at the run's creation.
@@ -46,8 +48,9 @@ pub async fn apply_run_started(pool: &PgPool, r: &StartedRun<'_>) -> sqlx::Resul
     let mut tx = pool.begin().await?;
     sqlx::query!(
         r#"INSERT INTO runs (id, owner_id, eval_id, eval_name, eval_version, dataset_name, total_tasks, created_at,
-                             judge_display_name, judge_price_in_micros_per_mtok, judge_price_out_micros_per_mtok)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                             judge_display_name, judge_price_in_micros_per_mtok, judge_price_out_micros_per_mtok,
+                             expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
            ON CONFLICT (id) DO UPDATE SET
              owner_id = EXCLUDED.owner_id, eval_id = EXCLUDED.eval_id, eval_name = EXCLUDED.eval_name,
              eval_version = EXCLUDED.eval_version, dataset_name = EXCLUDED.dataset_name,
@@ -55,7 +58,7 @@ pub async fn apply_run_started(pool: &PgPool, r: &StartedRun<'_>) -> sqlx::Resul
              judge_display_name = EXCLUDED.judge_display_name,
              judge_price_in_micros_per_mtok = EXCLUDED.judge_price_in_micros_per_mtok,
              judge_price_out_micros_per_mtok = EXCLUDED.judge_price_out_micros_per_mtok,
-             updated_at = now()"#,
+             expires_at = EXCLUDED.expires_at, updated_at = now()"#,
         r.run_id,
         r.owner_id,
         r.eval_id,
@@ -67,6 +70,7 @@ pub async fn apply_run_started(pool: &PgPool, r: &StartedRun<'_>) -> sqlx::Resul
         r.judge.as_ref().map(|j| j.display_name),
         r.judge.as_ref().map_or(0, |j| j.price_in_micros_per_mtok),
         r.judge.as_ref().map_or(0, |j| j.price_out_micros_per_mtok),
+        r.expires_at,
     )
     .execute(&mut *tx)
     .await?;
@@ -721,4 +725,26 @@ pub async fn results_for_samples(
     )
     .fetch_all(db)
     .await
+}
+
+// ---------- guests' runs ----------
+
+/// Deletes one run that expired before `cutoff`, with its results. Returns
+/// whether there was one.
+pub async fn delete_expired_run(pool: &PgPool, cutoff: DateTime<Utc>) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let Some(id) = sqlx::query_scalar!(
+        r#"SELECT id FROM runs WHERE expires_at < $1
+           ORDER BY expires_at LIMIT 1 FOR UPDATE SKIP LOCKED"#,
+        cutoff
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(false);
+    };
+    sqlx::query!("DELETE FROM task_results WHERE run_id = $1", id).execute(&mut *tx).await?;
+    sqlx::query!("DELETE FROM runs WHERE id = $1", id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(true)
 }

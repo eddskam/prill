@@ -148,6 +148,17 @@ pub async fn get(db: impl PgExecutor<'_>, id: Uuid, owner: Option<Uuid>) -> sqlx
     .await
 }
 
+/// Bytes of dataset files a user stores, over every version.
+pub async fn stored_bytes(db: impl PgExecutor<'_>, owner_id: Uuid) -> sqlx::Result<i64> {
+    sqlx::query_scalar!(
+        r#"SELECT coalesce(sum(v.size_bytes), 0)::int8 AS "n!"
+           FROM dataset_versions v JOIN datasets d ON d.id = v.dataset_id WHERE d.owner_id = $1"#,
+        owner_id
+    )
+    .fetch_one(db)
+    .await
+}
+
 pub async fn name_taken(db: impl PgExecutor<'_>, owner_id: Uuid, name: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM datasets WHERE owner_id = $1 AND name = $2) AS "taken!""#,
@@ -159,7 +170,8 @@ pub async fn name_taken(db: impl PgExecutor<'_>, owner_id: Uuid, name: &str) -> 
 }
 
 /// Newest first. Fetches `limit + 1` rows so the caller can tell whether
-/// another page exists without a COUNT query.
+/// another page exists without a COUNT query. Without an owner (an admin's
+/// list), guests' datasets are left out: they would bury everyone else's.
 pub async fn list(
     db: impl PgExecutor<'_>,
     owner: Option<Uuid>,
@@ -170,7 +182,8 @@ pub async fn list(
         DatasetRow,
         r#"SELECT id, owner_id, name, description, latest_version, created_at, updated_at
            FROM datasets
-           WHERE ($1::uuid IS NULL OR owner_id = $1)
+           WHERE (owner_id = $1 OR ($1::uuid IS NULL AND NOT EXISTS (
+                   SELECT 1 FROM users u WHERE u.id = owner_id AND u.expires_at IS NOT NULL)))
              AND ($2::uuid IS NULL OR id < $2)
            ORDER BY id DESC
            LIMIT $3"#,

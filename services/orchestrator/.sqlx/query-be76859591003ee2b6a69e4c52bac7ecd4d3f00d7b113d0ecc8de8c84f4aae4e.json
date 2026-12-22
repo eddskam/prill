@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO runs (id, owner_id, owner_role, eval_id, eval_name, eval_version, eval_version_id,\n                             dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,\n                             max_output_tokens, sample_count, model_count, total_tasks, judge, trace_parent)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14::int4 * $15::int4, $16, $17)\n           RETURNING *",
+  "query": "SELECT * FROM runs\n           WHERE (owner_id = $1 OR ($1::uuid IS NULL AND expires_at IS NULL))\n             AND ($2::uuid IS NULL OR eval_id = $2)\n             AND ($3::uuid IS NULL OR id < $3)\n           ORDER BY id DESC LIMIT $4",
   "describe": {
     "columns": [
       {
@@ -332,27 +332,25 @@
             "name": "trace_parent"
           }
         }
+      },
+      {
+        "ordinal": 30,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "expires_at"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
         "Uuid",
-        "Text",
         "Uuid",
-        "Text",
-        "Int4",
-        "Uuid",
-        "Uuid",
-        "Text",
-        "Text",
-        "Text",
-        "Jsonb",
-        "Int4",
-        "Int4",
-        "Int4",
-        "Jsonb",
-        "Text"
+        "Int8"
       ]
     },
     "nullable": [
@@ -385,8 +383,9 @@
       false,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "6f0e483e7ef8d8b545d63d9be55ff9e2acf69bec1bdfe76b6b26fc7fd23b0892"
+  "hash": "be76859591003ee2b6a69e4c52bac7ecd4d3f00d7b113d0ecc8de8c84f4aae4e"
 }

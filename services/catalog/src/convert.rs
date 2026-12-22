@@ -31,6 +31,7 @@ pub fn user(r: &UserRow) -> Result<pb::User> {
         email: r.email.clone(),
         role: Role::from_db(&r.role)?.to_proto() as i32,
         created_at_ms: ms(r.created_at),
+        expires_at_ms: r.expires_at.map_or(0, ms),
     })
 }
 

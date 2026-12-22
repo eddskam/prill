@@ -53,9 +53,17 @@ impl DatasetStore {
         self.inner.get(&Path::from(key)).await?.bytes().await
     }
 
+    /// Deletes a file; one that is already gone counts as deleted.
+    pub async fn delete(&self, key: &str) -> object_store::Result<()> {
+        match self.inner.delete(&Path::from(key)).await {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Best-effort cleanup when the database write after an upload fails.
     pub async fn delete_quietly(&self, key: &str) {
-        if let Err(e) = self.inner.delete(&Path::from(key)).await {
+        if let Err(e) = self.delete(key).await {
             tracing::warn!(key, error = %e, "failed to delete orphaned dataset blob");
         }
     }

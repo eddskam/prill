@@ -27,7 +27,8 @@ use crate::auth::JwtKeys;
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::hub::ProgressHub;
-use crate::routes::{auth, datasets, evals, health, provider_models, runs};
+use crate::ratelimit::{RateLimiter, limit_writes};
+use crate::routes::{auth, datasets, evals, guest, health, provider_models, runs};
 use crate::state::{AppState, Settings};
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
@@ -62,12 +63,16 @@ pub fn state(cfg: &Config) -> anyhow::Result<AppState> {
         orchestrator_channel: orchestrator,
         results: ResultsServiceClient::new(traced(results.clone())),
         results_channel: results,
+        rate_limiter: RateLimiter::new(redis.clone(), cfg.into())?,
         progress: ProgressHub::start(redis),
         jwt: JwtKeys::new(&cfg.jwt_secret, Duration::from_secs(cfg.jwt_ttl_secs))?,
         settings: Arc::new(Settings {
             cookie_secure: cfg.cookie_secure,
             max_upload_bytes: cfg.max_upload_bytes,
             cors_origins,
+            signup: cfg.signup,
+            guest_access: cfg.guest_access,
+            trust_forwarded_for: cfg.trust_forwarded_for,
         }),
     })
 }
@@ -177,11 +182,6 @@ pub fn router(state: AppState, request_timeout: Duration, web_dir: Option<&Path>
     let cors = cors(&state.settings.cors_origins);
 
     let api = Router::new()
-        .route("/version", get(health::version))
-        .route("/auth/register", post(auth::register))
-        .route("/auth/login", post(auth::login))
-        .route("/auth/logout", post(auth::logout))
-        .route("/auth/me", get(auth::me))
         .route("/provider-models", get(provider_models::list).post(provider_models::create))
         .route("/provider-models/{id}", get(provider_models::get).patch(provider_models::update))
         .route("/datasets", get(datasets::list).post(datasets::create).layer(upload_limit))
@@ -202,6 +202,16 @@ pub fn router(state: AppState, request_timeout: Duration, web_dir: Option<&Path>
         .route("/runs/{id}/events", get(runs::events))
         .route("/runs/{base}/compare/{candidate}", get(runs::compare))
         .route("/runs/{base}/compare/{candidate}/samples", get(runs::compared_samples))
+        .route_layer(middleware::from_fn_with_state(state.clone(), limit_writes))
+        // Added after that layer: signing in has limits of its own, and
+        // signing out none.
+        .route("/version", get(health::version))
+        .route("/auth/options", get(auth::options))
+        .route("/auth/register", post(auth::register))
+        .route("/auth/login", post(auth::login))
+        .route("/auth/guest", post(guest::create))
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/me", get(auth::me))
         // Every matched route is counted and timed, and names its span.
         .route_layer(middleware::from_fn(observe))
         // Unknown API paths are JSON 404s, never the web app's index page.

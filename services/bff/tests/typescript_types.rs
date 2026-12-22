@@ -23,6 +23,8 @@ fn export(cfg: &Config) {
         User,
         Credentials,
         Session,
+        GuestSession,
+        AuthOptions,
         ProviderModel,
         CreateProviderModel,
         UpdateProviderModel,

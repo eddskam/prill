@@ -16,6 +16,7 @@ use tonic::transport::Channel;
 use uuid::Uuid;
 
 struct Stack {
+    pool: sqlx::PgPool,
     client: ResultsServiceClient<Channel>,
     producer: prill_messaging::rdkafka::producer::FutureProducer,
     redis: TestRedis,
@@ -37,13 +38,13 @@ impl Stack {
         let mut settings = results::config::Settings::new(&kafka.brokers, &redis.url);
         settings.publish_interval = Duration::from_millis(100);
         let shutdown = CancellationToken::new();
-        let server = tokio::spawn(results::server::run(listener, pool, settings, shutdown.clone()));
+        let server = tokio::spawn(results::server::run(listener, pool.clone(), settings, shutdown.clone()));
         let client = eventually(Duration::from_secs(10), "the gRPC server", || async move {
             ResultsServiceClient::connect(format!("http://{addr}")).await.ok()
         })
         .await;
         let producer = prill_messaging::producer(&kafka.brokers, "test").unwrap();
-        Stack { client, producer, redis, shutdown, server, _pg: pg, _kafka: kafka }
+        Stack { pool, client, producer, redis, shutdown, server, _pg: pg, _kafka: kafka }
     }
 
     async fn send<M: prost::Message>(&self, topic: &str, key: &str, kind: &'static str, msg: &M) {
@@ -71,11 +72,11 @@ impl Stack {
 }
 
 fn member() -> cat::Caller {
-    cat::Caller { user_id: Uuid::now_v7().to_string(), role: cat::Role::Member as i32 }
+    cat::Caller { user_id: Uuid::now_v7().to_string(), role: cat::Role::Member as i32, expires_at_ms: 0 }
 }
 
 fn admin() -> cat::Caller {
-    cat::Caller { user_id: Uuid::now_v7().to_string(), role: cat::Role::Admin as i32 }
+    cat::Caller { user_id: Uuid::now_v7().to_string(), role: cat::Role::Admin as i32, expires_at_ms: 0 }
 }
 
 fn started(run: Uuid, owner: &cat::Caller, total: u32, models: &[(Uuid, &str, u64, u64)]) -> ev::RunEvent {
@@ -105,6 +106,7 @@ fn started(run: Uuid, owner: &cat::Caller, total: u32, models: &[(Uuid, &str, u6
                 .collect(),
             created_at_ms: 1,
             judge: None,
+            expires_at_ms: 0,
         })),
     }
 }
@@ -621,4 +623,44 @@ async fn a_batch_records_each_task_once_and_skips_closed_runs() {
     assert_eq!((m.passed, m.failed, m.errored, m.score_sum, m.input_tokens), (1, 1, 0, 1.0, 6));
     let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM task_results").fetch_one(&pool).await.unwrap();
     assert_eq!(stored, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guests_results_are_deleted_once_their_time_is_up() {
+    let s = Stack::start().await;
+    let (guest, owner, model) = (member(), member(), Uuid::now_v7());
+    let (theirs, kept) = (Uuid::now_v7(), Uuid::now_v7());
+    let hours_ago = |h: u64| (chrono::Utc::now() - Duration::from_secs(h * 3600)).timestamp_millis();
+    for (run, who, expires_at_ms) in [(theirs, &guest, hours_ago(3)), (kept, &owner, 0)] {
+        let mut e = started(run, who, 2, &[(model, "mock", 0, 0)]);
+        if let Some(ev::run_event::Event::Started(s)) = &mut e.event {
+            s.expires_at_ms = expires_at_ms;
+        }
+        s.run_event(&e).await;
+        for i in 0..2 {
+            s.result(&scored(run, model, i, true, 10)).await;
+        }
+    }
+    for (run, who) in [(theirs, &guest), (kept, &owner)] {
+        eventually(Duration::from_secs(30), "both results", || {
+            let p = s.progress(who, run);
+            async move { p.await.ok().filter(|p| p.counts.as_ref().is_some_and(|c| c.done == 2)) }
+        })
+        .await;
+    }
+
+    let delete = |hours: u64| {
+        let pool = s.pool.clone();
+        async move {
+            let grace = Duration::from_secs(hours * 3600);
+            results::guests::delete_expired(&pool, grace, &CancellationToken::new()).await.unwrap()
+        }
+    };
+    assert_eq!(delete(4).await, 0, "within its grace period");
+    assert_eq!(delete(2).await, 1);
+    assert_eq!(s.progress(&guest, theirs).await.unwrap_err().code(), Code::NotFound);
+    assert_eq!(s.progress(&owner, kept).await.unwrap().counts.unwrap().done, 2);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM task_results").fetch_one(&s.pool).await.unwrap();
+    assert_eq!(rows, 2);
+    s.stop().await;
 }

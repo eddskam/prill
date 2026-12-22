@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND expires_at IS NOT NULL) AS \"guest!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "guest!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5100a0a3b89898deaa7539c78a9e976dada5bcecfb3c18049f4de6cde39b3883"
+}

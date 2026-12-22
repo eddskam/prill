@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT coalesce(sum(v.size_bytes), 0)::int8 AS \"n!\"\n           FROM dataset_versions v JOIN datasets d ON d.id = v.dataset_id WHERE d.owner_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "62910658e1e4affd5fbf4a80b54f830743f4af28103bb858411bc6f713c4b420"
+}

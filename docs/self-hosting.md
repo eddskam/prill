@@ -25,10 +25,10 @@ No domain? Use the server's IP with [sslip.io](https://sslip.io), such as
 - **Only Caddy is public.** The app is at `/` and read-only dashboards are
   at `/grafana`. Jaeger and Prometheus listen on the server's loopback:
   `ssh -L 16686:localhost:16686 -L 19090:localhost:19090 <server>`.
-- **Limits for a public demo:** members may start runs of up to 5,000
-  tasks, and 3 at a time (`ORCH_MAX_TASKS_PER_RUN`,
-  `ORCH_MAX_ACTIVE_RUNS_PER_USER`); admins aren't limited. With no provider
-  keys in `.env`, only the mock models run.
+- **Limits:** members may start runs of up to 5,000 tasks, 3 at a time and
+  30 a day, and store 10 MB of datasets; admins aren't limited. Each client
+  address may try to sign in 10 times a minute. All of these are settings in
+  `.env` (0 for no limit).
 - **Updating** is `scripts/deploy.sh <user@server> <version>` from your
   machine: it copies the production files, pulls the images, restarts what
   changed and waits for `/readyz`. The `deploy` workflow does the same from
@@ -40,6 +40,36 @@ To try it on your own machine, use `localhost` as the domain and
 `HTTP_PORT=18080`, `HTTPS_PORT=18443` in `deploy/prod/.env` (stop `make up`
 first: Jaeger and Prometheus use the same ports). `make images` builds the
 images on your machine, tagged `dev`: set `PRILL_VERSION=dev` to run them.
+
+## A public demo
+
+To let anyone try your server without an account, set these in
+`deploy/prod/.env`, then run `docker compose up -d --wait` again:
+
+```bash
+SIGNUP=false          # only you, the admin, have an account
+GUEST_ACCESS=true     # "Try the demo" on the sign-in page
+```
+
+Each guest gets a space of their own, with a sample evaluation already
+running. A day later it ends, and within two hours or so each service has
+deleted what it held of it ([ADR 16](adr/0016-guests-and-public-demo.md)).
+
+- **Costs:** guests can only run the mock models, even if the server has
+  provider keys. Leave the keys out anyway unless you need them yourself.
+- **DNS:** point an `A` record at the server. On Cloudflare, set it to
+  "DNS only" (the grey cloud). Proxied, every visitor would appear to come
+  from Cloudflare's addresses and share the limits meant for one. Leave out an
+  `AAAA` record for the same reason: Docker may pass IPv6 connections on
+  from a single internal address.
+- **Messages in Redpanda** hold prompts and answers, and are kept for two
+  days. That is set when its volume is first created. On a server
+  first installed with 0.1.0, set it once by hand, in `deploy/prod`:
+
+  ```bash
+  docker compose exec redpanda rpk cluster config set log_retention_ms 172800000
+  docker compose exec redpanda rpk cluster config set log_segment_ms 86400000
+  ```
 
 ## Releases
 

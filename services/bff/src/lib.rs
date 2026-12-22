@@ -8,5 +8,6 @@ pub mod dto;
 pub mod error;
 pub mod extract;
 pub mod hub;
+pub mod ratelimit;
 pub mod routes;
 pub mod state;

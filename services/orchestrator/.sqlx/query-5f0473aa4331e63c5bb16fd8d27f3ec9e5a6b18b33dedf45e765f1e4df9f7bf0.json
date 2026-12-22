@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO runs (id, owner_id, owner_role, eval_id, eval_name, eval_version, eval_version_id,\n                             dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,\n                             max_output_tokens, status, sample_count, model_count, total_tasks,\n                             expanded_samples, started_at, retry_of, judge, trace_parent)\n           SELECT $1, $2, owner_role, eval_id, eval_name, eval_version, eval_version_id,\n                  dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,\n                  max_output_tokens, 'running', $4, $5, $6, $4, now(), id, judge, $7\n           FROM runs WHERE id = $3\n           RETURNING *",
+  "query": "INSERT INTO runs (id, owner_id, owner_role, eval_id, eval_name, eval_version, eval_version_id,\n                             dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,\n                             max_output_tokens, status, sample_count, model_count, total_tasks,\n                             expanded_samples, started_at, retry_of, judge, trace_parent,\n                             expires_at)\n           SELECT $1, $2, owner_role, eval_id, eval_name, eval_version, eval_version_id,\n                  dataset_version_id, dataset_name, prompt_template, scorer_type, scorer_config,\n                  max_output_tokens, 'running', $4, $5, $6, $4, now(), id, judge, $7, $8\n           FROM runs WHERE id = $3\n           RETURNING *",
   "describe": {
     "columns": [
       {
@@ -332,6 +332,17 @@
             "name": "trace_parent"
           }
         }
+      },
+      {
+        "ordinal": 30,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "expires_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -342,7 +353,8 @@
         "Int4",
         "Int4",
         "Int4",
-        "Text"
+        "Text",
+        "Timestamptz"
       ]
     },
     "nullable": [
@@ -375,8 +387,9 @@
       false,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "baea70ad8ebd40e9596e1f6da3925882e0b204db1af72bf272db04890e35e3cd"
+  "hash": "5f0473aa4331e63c5bb16fd8d27f3ec9e5a6b18b33dedf45e765f1e4df9f7bf0"
 }

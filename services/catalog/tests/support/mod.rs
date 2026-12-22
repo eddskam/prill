@@ -32,7 +32,19 @@ impl TestCatalog {
     }
 
     /// With rate limits mirrored by `limits`.
-    pub async fn start_with(limits: std::sync::Arc<catalog::limits::LimitMirror>) -> Self {
+    pub async fn start_with(mirror: std::sync::Arc<catalog::limits::LimitMirror>) -> Self {
+        Self::start_all(mirror, catalog::config::Limits::default()).await
+    }
+
+    /// With caps on members and guests.
+    pub async fn start_limited(limits: catalog::config::Limits) -> Self {
+        Self::start_all(std::sync::Arc::default(), limits).await
+    }
+
+    async fn start_all(
+        mirror: std::sync::Arc<catalog::limits::LimitMirror>,
+        limits: catalog::config::Limits,
+    ) -> Self {
         let pg = Postgres::default().with_tag("16.6-alpine").start().await.expect("start postgres container");
         let port = pg.get_host_port_ipv4(5432).await.expect("postgres port");
         let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
@@ -40,7 +52,9 @@ impl TestCatalog {
         server::MIGRATOR.run(&pool).await.expect("migrate");
 
         let store = DatasetStore::in_memory();
-        let service = CatalogGrpc::new(pool.clone(), store.clone(), MAX_UPLOAD).with_limit_mirror(limits);
+        let service = CatalogGrpc::new(pool.clone(), store.clone(), MAX_UPLOAD)
+            .with_limit_mirror(mirror)
+            .with_limits(limits);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
@@ -66,7 +80,7 @@ impl TestCatalog {
             .await
             .expect("create member")
             .into_inner();
-        pb::Caller { user_id: user.id, role: pb::Role::Member as i32 }
+        pb::Caller { user_id: user.id, role: pb::Role::Member as i32, expires_at_ms: 0 }
     }
 
     /// Admins can't be created over the API, so tests insert one directly.
@@ -82,7 +96,7 @@ impl TestCatalog {
         )
         .await
         .unwrap();
-        pb::Caller { user_id: id.to_string(), role: pb::Role::Admin as i32 }
+        pb::Caller { user_id: id.to_string(), role: pb::Role::Admin as i32, expires_at_ms: 0 }
     }
 }
 

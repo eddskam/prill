@@ -47,6 +47,13 @@ services:
       RESULTS_URL: http://results:51053
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:?run scripts/prod-init.sh}
+      BFF_SIGNUP: ${SIGNUP:-true}
+      BFF_GUEST_ACCESS: ${GUEST_ACCESS:-false}
+      # Only Caddy can reach the BFF, and it sets X-Forwarded-For itself.
+      BFF_TRUST_FORWARDED_FOR: "true"
+      BFF_SIGN_INS_PER_MINUTE: ${SIGN_INS_PER_MINUTE:-10}
+      BFF_GUESTS_PER_HOUR: ${GUESTS_PER_HOUR:-20}
+      BFF_WRITES_PER_MINUTE: ${WRITES_PER_MINUTE:-120}
     depends_on:
       redis: { condition: service_healthy }
     mem_limit: 256m
@@ -58,6 +65,8 @@ services:
       <<: *app-env
       CATALOG_DATABASE_URL: postgres://catalog:${CATALOG_DB_PASSWORD}@postgres:5432/catalog
       CATALOG_REDIS_URL: redis://redis:6379
+      CATALOG_MAX_STORAGE_BYTES_PER_USER: ${MAX_STORAGE_BYTES_PER_USER:-0}
+      CATALOG_MAX_GUESTS: ${MAX_GUESTS:-300}
       S3_ENDPOINT: http://seaweedfs:8333
       S3_BUCKET: prill-datasets
       S3_REGION: us-east-1
@@ -83,6 +92,7 @@ services:
       ORCH_REDIS_URL: redis://redis:6379
       ORCH_MAX_TASKS_PER_RUN: ${ORCH_MAX_TASKS_PER_RUN:-5000}
       ORCH_MAX_ACTIVE_RUNS_PER_USER: ${ORCH_MAX_ACTIVE_RUNS_PER_USER:-3}
+      ORCH_MAX_RUNS_PER_USER_PER_DAY: ${ORCH_MAX_RUNS_PER_USER_PER_DAY:-0}
     depends_on:
       postgres: { condition: service_healthy }
       redpanda: { condition: service_healthy }
@@ -125,6 +135,8 @@ services:
     image: ghcr.io/eddskam/prill-mock-llm:${PRILL_VERSION:-latest}
     environment:
       MOCK_ACCURACY: "0.8"
+      # Off: anyone's prompt could otherwise tie up Workers until they time out.
+      MOCK_HANG_MARKER: ""
     mem_limit: 128m
 
   postgres:
@@ -148,7 +160,10 @@ services:
 
   # Single node. dev-container mode skips fsync: a crash of the machine can
   # lose the last moments of messages, which leases and redelivery already
-  # recover from (tasks are re-sent; results are recorded once).
+  # recover from (tasks are re-sent; results are recorded once). Messages
+  # hold prompts and answers, so they are kept two days, not the usual seven:
+  # what a guest's deletion leaves here goes soon after. (Read when the
+  # volume is first created; see docs/self-hosting.md to change it later.)
   redpanda:
     <<: *service
     image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
@@ -161,6 +176,10 @@ services:
       - --default-log-level=warn
       - --kafka-addr=internal://0.0.0.0:9092
       - --advertise-kafka-addr=internal://redpanda:9092
+      - --set
+      - redpanda.log_retention_ms=172800000
+      - --set
+      - redpanda.log_segment_ms=86400000
     volumes: ["redpanda-data:/var/lib/redpanda/data"]
     healthcheck:
       test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]

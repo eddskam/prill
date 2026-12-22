@@ -7,7 +7,7 @@
 #   scripts/deploy.sh <user@host> <version>      # e.g. 0.1.0, edge
 #
 # The server needs Docker, and a deploy/prod/.env made once by
-# `~/prill/scripts/prod-init.sh <domain>` (see the README's Self-host).
+# `~/prill/scripts/prod-init.sh <domain>` (see docs/self-hosting.md).
 set -euo pipefail
 [[ $# -eq 2 ]] || { echo "usage: $0 <user@host> <version>" >&2; exit 2; }
 target=$1 version=${2#v}   # a tag (v1.2.3) names the image 1.2.3

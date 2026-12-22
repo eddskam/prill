@@ -11,6 +11,7 @@ use sqlx::PgPool;
 use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;
 
+use crate::config::Limits;
 use crate::convert;
 use crate::domain::model::{Caller, Provider, Role, ScorerType};
 use crate::domain::{dataset_file, eval_spec, password, text};
@@ -25,16 +26,23 @@ pub struct CatalogGrpc {
     pool: PgPool,
     store: DatasetStore,
     max_upload_bytes: usize,
-    limits: Arc<LimitMirror>,
+    mirror: Arc<LimitMirror>,
+    limits: Limits,
 }
 
 impl CatalogGrpc {
     pub fn new(pool: PgPool, store: DatasetStore, max_upload_bytes: usize) -> Self {
-        Self { pool, store, max_upload_bytes, limits: Arc::default() }
+        Self { pool, store, max_upload_bytes, mirror: Arc::default(), limits: Limits::default() }
     }
 
     /// Mirrors rate limits to Redis as admins change them.
-    pub fn with_limit_mirror(mut self, limits: Arc<LimitMirror>) -> Self {
+    pub fn with_limit_mirror(mut self, mirror: Arc<LimitMirror>) -> Self {
+        self.mirror = mirror;
+        self
+    }
+
+    /// Caps on members' storage, and the rules for guests.
+    pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
         self
     }
@@ -95,11 +103,36 @@ impl CatalogGrpc {
     async fn verify_credentials(&self, req: pb::VerifyCredentialsRequest) -> Result<pb::User> {
         let email = req.email.trim().to_lowercase();
         let user = users::find_by_email(&self.pool, &email).await?;
-        let stored = user.as_ref().map(|u| u.password_hash.clone());
+        let stored = user.as_ref().and_then(|u| u.password_hash.clone());
         if !password::verify(req.password, stored).await? {
             return Err(CatalogError::InvalidCredentials);
         }
         convert::user(&user.expect("verify only succeeds for existing users"))
+    }
+
+    /// Opens an account for a visitor who hasn't signed up. It has no
+    /// password: the session the BFF issues is the only way in.
+    async fn create_guest(&self) -> Result<pb::User> {
+        if let Some(max) = self.limits.max_guests
+            && users::live_guests(&self.pool).await? >= i64::from(max)
+        {
+            tracing::warn!(max, "guest refused: the demo is full");
+            return Err(CatalogError::FailedPrecondition(
+                "the demo is full right now; please try again in a little while",
+            ));
+        }
+        let id = id::new_id();
+        // `.invalid` is reserved, so this is never anyone's address.
+        let tail = id.simple().to_string().split_off(20);
+        let row = users::insert_guest(
+            &self.pool,
+            id,
+            &format!("guest-{tail}@guest.invalid"),
+            chrono::Utc::now() + self.limits.guest_ttl,
+        )
+        .await?;
+        tracing::info!(user_id = %id, "guest created");
+        convert::user(&row)
     }
 
     async fn get_user(&self, req: pb::GetUserRequest) -> Result<pb::User> {
@@ -142,7 +175,7 @@ impl CatalogGrpc {
         )
         .await
         .map_err(|e| on_unique_violation(e, "this provider model already exists"))?;
-        self.limits.write(&row).await;
+        self.mirror.write(&row).await;
         convert::provider_model(&row)
     }
 
@@ -166,7 +199,7 @@ impl CatalogGrpc {
         let row = provider_models::update(&self.pool, id, patch)
             .await?
             .ok_or(CatalogError::NotFound("provider model"))?;
-        self.limits.write(&row).await;
+        self.mirror.write(&row).await;
         convert::provider_model(&row)
     }
 
@@ -235,7 +268,16 @@ impl CatalogGrpc {
             None => return Err(CatalogError::invalid("upload header needs new_dataset_name or dataset_id")),
         };
 
-        let body = self.read_body(&mut stream).await?;
+        // Refuse a file that can't fit before reading (much of) it. The
+        // commit checks again, for uploads racing each other.
+        let room = match self.storage_limit(&caller) {
+            Some(limit) => {
+                let used = datasets::stored_bytes(&self.pool, caller.user_id).await?.unsigned_abs();
+                Some((limit, used))
+            }
+            None => None,
+        };
+        let body = self.read_body(&mut stream, room).await?;
 
         // Parsing a large file is CPU-bound: keep it off the async workers.
         let parse_input = body.clone();
@@ -265,7 +307,16 @@ impl CatalogGrpc {
         Ok(convert::dataset_version(&row))
     }
 
-    async fn read_body(&self, stream: &mut Streaming<pb::UploadDatasetRequest>) -> Result<Bytes> {
+    fn storage_limit(&self, caller: &Caller) -> Option<u64> {
+        self.limits.storage_bytes_per_user.filter(|_| !caller.is_admin())
+    }
+
+    /// `storage`: the caller's limit and what they already use of it.
+    async fn read_body(
+        &self,
+        stream: &mut Streaming<pb::UploadDatasetRequest>,
+        storage: Option<(u64, u64)>,
+    ) -> Result<Bytes> {
         use pb::upload_dataset_request::Payload;
 
         let mut buf = BytesMut::new();
@@ -278,6 +329,11 @@ impl CatalogGrpc {
                     }
                     if buf.len() + chunk.len() > self.max_upload_bytes {
                         return Err(CatalogError::PayloadTooLarge { limit: self.max_upload_bytes });
+                    }
+                    if let Some((limit, used)) = storage
+                        && used + (buf.len() + chunk.len()) as u64 > limit
+                    {
+                        return Err(CatalogError::StorageFull { limit, used });
                     }
                     buf.extend_from_slice(&chunk);
                 }
@@ -306,6 +362,13 @@ impl CatalogGrpc {
         parsed: &dataset_file::ParsedDataset,
     ) -> Result<datasets::DatasetVersionRow> {
         let mut tx = self.pool.begin().await?;
+        if let Some(limit) = self.storage_limit(caller) {
+            users::lock(&mut *tx, caller.user_id).await?;
+            let used = datasets::stored_bytes(&mut *tx, caller.user_id).await?.unsigned_abs();
+            if used + parsed.size_bytes.unsigned_abs() > limit {
+                return Err(CatalogError::StorageFull { limit, used });
+            }
+        }
         let (dataset_id, version) = match target {
             UploadTarget::New { dataset_id, name, description } => {
                 datasets::insert_dataset(&mut *tx, dataset_id, caller.user_id, &name, &description)
@@ -393,9 +456,15 @@ impl CatalogGrpc {
         let scorer = eval_spec::validate_scorer(scorer_type, &spec.scorer_config_json)?;
 
         let dataset_version_id = id::parse_id("dataset_version_id", &spec.dataset_version_id)?;
-        datasets::get_version(&self.pool, dataset_version_id, caller.owner_filter())
+        let dataset = datasets::get_version(&self.pool, dataset_version_id, caller.owner_filter())
             .await?
             .ok_or(CatalogError::NotFound("dataset version"))?;
+        // An admin can see a guest's dataset, but it won't outlive the guest.
+        if dataset.owner_id != caller.user_id && users::is_guest(&self.pool, dataset.owner_id).await? {
+            return Err(CatalogError::FailedPrecondition(
+                "this dataset belongs to a guest and will be deleted; upload a copy to use it",
+            ));
+        }
 
         if scorer.requires_expected {
             let missing = datasets::count_missing_expected(&self.pool, dataset_version_id).await?;
@@ -533,6 +602,9 @@ impl CatalogService for CatalogGrpc {
     }
     async fn verify_credentials(&self, r: Request<pb::VerifyCredentialsRequest>) -> GrpcResult<pb::User> {
         ok(self.verify_credentials(r.into_inner()).await)
+    }
+    async fn create_guest(&self, _: Request<pb::CreateGuestRequest>) -> GrpcResult<pb::User> {
+        ok(self.create_guest().await)
     }
     async fn get_user(&self, r: Request<pb::GetUserRequest>) -> GrpcResult<pb::User> {
         ok(self.get_user(r.into_inner()).await)

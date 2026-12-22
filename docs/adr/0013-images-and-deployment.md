@@ -96,6 +96,9 @@ money:
   active-runs check is a count, not a lock: two runs started in the same
   instant can both get in, which is fine for a courtesy limit.
 
+[ADR 16](0016-guests-and-public-demo.md) adds guests, and limits on
+sign-ins, storage and runs per day.
+
 ## Consequences
 - One machine is one failure domain: if it goes down, so does the demo.
   Data survives in volumes; there are no off-machine backups yet.

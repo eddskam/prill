@@ -1,8 +1,8 @@
-import { FlaskConical, Loader2 } from "lucide-react";
+import { FlaskConical, Loader2, Play } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { useLogin, useMe, useRegister } from "@/api/queries";
+import { useAuthOptions, useLogin, useMe, useRegister, useTryDemo } from "@/api/queries";
 import { errorMessage } from "@/components/app/States";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -22,11 +22,20 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
   const me = useMe();
   const login = useLogin();
   const register = useRegister();
+  const demo = useTryDemo();
+  const options = useAuthOptions();
   const mutation = mode === "login" ? login : register;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
-  if (me.data) return <Navigate to={next} replace />;
+  // `me` is set just before the demo's own response is: wait for it, as it
+  // says which run to land on.
+  if (me.data && !demo.isPending) {
+    return <Navigate to={demo.data?.run_id ? `/runs/${demo.data.run_id}` : next} replace />;
+  }
+  if (mode === "register" && options.data?.signup === false) {
+    return <Navigate to={`/login${params.size ? `?${params}` : ""}`} replace />;
+  }
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -49,6 +58,23 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
           </CardDescription>
         </CardHeader>
         <CardContent>
+          {options.data?.guest && (
+            <div className="mb-6 grid gap-2 border-b pb-6">
+              <Button onClick={() => demo.mutate({})} disabled={demo.isPending || mutation.isPending}>
+                {demo.isPending ? <Loader2 className="animate-spin" /> : <Play />}
+                Try the demo
+              </Button>
+              <p className="text-muted-foreground text-xs">
+                No account needed. You get your own space with a sample evaluation running, deleted after 24
+                hours.
+              </p>
+              {demo.isError && (
+                <Alert variant="destructive">
+                  <AlertDescription>{errorMessage(demo.error)}</AlertDescription>
+                </Alert>
+              )}
+            </div>
+          )}
           <form onSubmit={submit} className="grid gap-4">
             <div className="grid gap-2">
               <Label htmlFor="email">Email</Label>
@@ -79,19 +105,25 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
                 <AlertDescription>{errorMessage(mutation.error)}</AlertDescription>
               </Alert>
             )}
-            <Button type="submit" disabled={mutation.isPending}>
+            <Button
+              type="submit"
+              variant={options.data?.guest ? "outline" : "default"}
+              disabled={mutation.isPending || demo.isPending}
+            >
               {mutation.isPending && <Loader2 className="animate-spin" />}
               {mode === "login" ? "Sign in" : "Create account"}
             </Button>
-            <p className="text-muted-foreground text-center text-sm">
-              {mode === "login" ? "New here? " : "Already have an account? "}
-              <Link
-                to={`${other}${params.size ? `?${params}` : ""}`}
-                className="text-primary underline-offset-4 hover:underline"
-              >
-                {mode === "login" ? "Create an account" : "Sign in"}
-              </Link>
-            </p>
+            {options.data?.signup && (
+              <p className="text-muted-foreground text-center text-sm">
+                {mode === "login" ? "New here? " : "Already have an account? "}
+                <Link
+                  to={`${other}${params.size ? `?${params}` : ""}`}
+                  className="text-primary underline-offset-4 hover:underline"
+                >
+                  {mode === "login" ? "Create an account" : "Sign in"}
+                </Link>
+              </p>
+            )}
           </form>
         </CardContent>
       </Card>

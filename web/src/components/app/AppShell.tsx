@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { desktop, isDesktop } from "@/lib/desktop";
+import { formatDate } from "@/lib/format";
 import { applyTheme, savedTheme, type Theme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
@@ -29,6 +30,7 @@ export function AppShell() {
   const logout = useLogout();
   const navigate = useNavigate();
   const [theme, setTheme] = useState<Theme>(savedTheme);
+  const guestUntil = me?.expires_at;
   const links = me?.role === "admin" ? [...nav, { to: "/models", label: "Models" }] : nav;
 
   return (
@@ -59,12 +61,14 @@ export function AppShell() {
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="sm" className="max-w-56 truncate">
-                  {me?.email}
+                  {guestUntil ? "Guest" : me?.email}
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-52">
                 <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
-                  Signed in as {me?.role}
+                  {guestUntil
+                    ? "Once you leave, you can't return to this space."
+                    : `Signed in as ${me?.role}`}
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuLabel className="text-xs">Theme</DropdownMenuLabel>
@@ -106,13 +110,19 @@ export function AppShell() {
                 <DropdownMenuItem
                   onSelect={() => logout.mutate(undefined, { onSettled: () => navigate("/login") })}
                 >
-                  <LogOut /> Sign out
+                  <LogOut /> {guestUntil ? "Leave the demo" : "Sign out"}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
         </div>
       </header>
+      {guestUntil && (
+        <p className="bg-muted/60 text-muted-foreground border-b px-4 py-2 text-center text-sm">
+          You're trying Prill as a guest. The models are simulated, and everything here is deleted after{" "}
+          {formatDate(guestUntil)}.
+        </p>
+      )}
       <main className="mx-auto max-w-6xl px-4 py-8">
         <Outlet />
       </main>

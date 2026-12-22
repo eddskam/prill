@@ -361,6 +361,7 @@ fn to_run_change(e: &ev::RunEvent) -> Result<Change<'_>, &'static str> {
                     price_in_micros_per_mtok: i64::try_from(j.price_in_micros_per_mtok).unwrap_or(i64::MAX),
                     price_out_micros_per_mtok: i64::try_from(j.price_out_micros_per_mtok).unwrap_or(i64::MAX),
                 }),
+                expires_at: time(s.expires_at_ms),
             }))
         }
         Some(ev::run_event::Event::Finished(f)) => {
