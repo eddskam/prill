@@ -61,6 +61,8 @@ enough.
   and renews by itself. Jaeger and Prometheus listen on the server's
   loopback, for an SSH tunnel; Grafana's dashboards are public and
   read-only at `/grafana` (totals and rates only, nobody's prompts).
+  Anyone who can see a dashboard can query Grafana's data sources, so in
+  production Jaeger isn't one of them.
 - **Secrets are generated on the server** by `scripts/prod-init.sh` into
   `deploy/prod/.env`, never committed or sent anywhere.
 - **Each service migrates its own database at startup.** sqlx takes a
