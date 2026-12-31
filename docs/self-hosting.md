@@ -23,7 +23,8 @@ No domain? Use the server's IP with [sslip.io](https://sslip.io), such as
 `ADMIN_PASSWORD` in `deploy/prod/.env`.
 
 - **Only Caddy is public.** The app is at `/` and read-only dashboards are
-  at `/grafana`. Jaeger and Prometheus listen on the server's loopback:
+  at `/grafana`; visitors can query the metrics behind them, but not
+  traces. Jaeger and Prometheus listen on the server's loopback:
   `ssh -L 16686:localhost:16686 -L 19090:localhost:19090 <server>`.
 - **Limits:** members may start runs of up to 5,000 tasks, 3 at a time and
   30 a day, and store 10 MB of datasets; admins aren't limited. Each client

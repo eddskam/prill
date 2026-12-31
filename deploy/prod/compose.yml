@@ -253,7 +253,8 @@ services:
     mem_limit: 512m
 
   # Read-only dashboards at https://<domain>/grafana, open to anyone. They
-  # show only totals and rates, never anyone's prompts or results.
+  # show only totals and rates, never anyone's prompts or results. Visitors
+  # can query every data source, so Jaeger isn't one (grafana-datasources.yml).
   grafana:
     <<: *service
     image: grafana/grafana:13.3.3
@@ -269,6 +270,7 @@ services:
       GF_NEWS_NEWS_FEED_ENABLED: "false"
     volumes:
       - ../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
       - ../grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana-data:/var/lib/grafana
     depends_on:

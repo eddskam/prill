@@ -1,0 +1,19 @@
+# Production's data sources, mounted over the development file
+# (deploy/grafana/provisioning/datasources/datasources.yml). Grafana lets
+# anyone who can see a dashboard query any of its data sources, and here that
+# is everyone, so Jaeger isn't one: traces are per request, not totals.
+apiVersion: 1
+# Grafana keeps data sources in its database, so servers that had Jaeger
+# need it deleted, not just left out.
+deleteDatasources:
+  - name: Jaeger
+    orgId: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      timeInterval: 5s

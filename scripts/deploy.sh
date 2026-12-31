@@ -15,7 +15,8 @@ cd "$(dirname "$0")/.."
 
 echo "== copying the production files to $target:~/prill"
 tar -czf - deploy/prod/compose.yml deploy/prod/Caddyfile deploy/prod/postgres-init.sh \
-  deploy/prod/prometheus.yml deploy/prod/jaeger.yml deploy/prod/.env.example \
+  deploy/prod/prometheus.yml deploy/prod/jaeger.yml deploy/prod/grafana-datasources.yml \
+  deploy/prod/.env.example \
   deploy/grafana scripts/prod-init.sh \
   | ssh "$target" 'mkdir -p ~/prill && tar -xzf - -C ~/prill'
 
